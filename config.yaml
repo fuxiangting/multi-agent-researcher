@@ -1,0 +1,32 @@
+# LLM Configuration
+llm:
+  base_url: "https://api.openai.com/v1"
+  api_key: "your-api-key"
+  model: "gpt-4"
+  max_tokens: 4096
+  temperature: 0.7
+  timeout: 120
+
+# Agent Configuration
+agent:
+  max_steps: 10
+  retry_times: 3
+  max_context_tokens: 8000
+
+# Search Configuration
+search:
+  engine: "duckduckgo"  # Options: duckduckgo, tavily
+  max_results: 10
+  # Tavily API (if using tavily engine)
+  tavily_api_key: ""
+
+# Output Configuration
+output:
+  dir: "./output"
+  format: "markdown"
+
+# Logging Configuration
+logging:
+  level: "INFO"
+  format: "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+  file: "./output/app.log"
