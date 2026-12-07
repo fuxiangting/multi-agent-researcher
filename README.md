@@ -370,6 +370,7 @@ python -m src.main "RAG 技术最新进展" --playbook output/.../playbook.json
 > - `--check-env` 会打印 `.env` 的绝对路径和 Key 是否已配置（不显示值）。
 > - 真实 Searcher 用 `deepseek-flash` + `github_search` + `arxiv_search` + `browser_open` 跑通，5 步约 14k tokens，输出 6 条带 URL 的结论。
 > - Tavily、GitHub、arXiv 均可用（网络偶发 ConnectError，`--check-sources` 已带 3 次重试）；OpenAI 端点在该网络下连接超时，原有 `OPENAI_API_KEY` 直接打 OpenAI 会 401，因此默认走 DeepSeek。
+> - 新增的 SiliconFlow Key 本身有效，但账户返回 **402 balance insufficient**，所有模型（含 BGE-M3）都无法调用；已准备 [config.siliconflow.yaml](config.siliconflow.yaml)，充值后可直接切换。
 > - 真实 Key 已从 `.env.example` 迁移到 `.env`（gitignored）；不要再把 Key 写进 `.env.example`。
 
 ### 7.1 默认 DeepSeek（hard 用 v4-pro）+ embedding 方案
@@ -451,6 +452,23 @@ embedding:
 
 免费层通常有速率/每日限额，且可能使用数据改进服务；生产/隐私场景建议用 DeepSeek 或自建。所有 URL/限额以各平台当前文档为准。
 
+### 7.2 SiliconFlow 方案（模型已选好，等待余额）
+
+已按你的 Key 实测并选好模型，写入 [config.siliconflow.yaml](config.siliconflow.yaml)：
+
+| 用途 | 模型 |
+|---|---|
+| easy/medium | `deepseek-ai/DeepSeek-V4.1-Flash` |
+| hard/高级调研 | `deepseek-ai/DeepSeek-V4-Pro` |
+| embedding | `BAAI/bge-m3`（1024 维） |
+
+```bash
+# 充值后（https://cloud.siliconflow.cn/）
+python -m src.main "RAG 技术最新进展" --config config.siliconflow.yaml
+```
+
+当前 SiliconFlow 账户余额不足（402），所以默认仍用 DeepSeek；`config.siliconflow.yaml` 已就绪。
+
 ---
 
 ## 8. 目录结构
@@ -488,6 +506,7 @@ multi-agent-researcher/
 │   └── interview.md            # 面试讲解与追问
 ├── config.yaml                 # 默认 DeepSeek 配置
 ├── config.free.yaml            # 免费方案：智谱 GLM + 智谱 embedding-3
+├── config.siliconflow.yaml     # SiliconFlow 方案（V4.1-Flash/V4-Pro + BGE-M3）
 ├── environment.yml
 ├── requirements.txt
 └── README.md

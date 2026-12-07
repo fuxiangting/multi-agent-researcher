@@ -240,6 +240,7 @@ long_term:  FAISS IndexFlatIP     # 旧原文向量 + records[id]
 - `ModelRouter` 用确定性特征给任务打分：长度、复杂词（设计/架构/权衡/证明/编排/幂等/一致性/崩溃恢复…）、简单词（是什么/定义/列出…）、问句数量、技术信号；映射到 easy / medium / hard。
 - `LLMSettings.tiers` 为每个 tier 配置独立的 `provider / base_url / api_key / model / tool_model`。
 - `RoutingLLM` 按 `tier` 选择底层 `OpenAILLM` 客户端。默认配置：easy/medium → `deepseek-flash`；hard/高级调研 → `deepseek-v4-pro`（工具调用也用 pro）。
+- 可选 `config.siliconflow.yaml`：easy/medium → `deepseek-ai/DeepSeek-V4.1-Flash`，hard → `deepseek-ai/DeepSeek-V4-Pro`，embedding → `BAAI/bge-m3`。当前 SiliconFlow 账户返回 402 余额不足，充值后可用 `--config` 切换。
 - `tier_active()` 做跨 Provider 的 Key 隔离：如果未来把某个 tier 改成智谱/OpenAI，缺少对应 Key 时该 tier 自动回退到默认 provider 的模型，不会静默复用别的 provider 的 Key，也不会 401。
 - 工具型 Agent（Searcher/Reader/…）走 `tool_model`；不同 Provider/model 对 function calling 的支持不同，用 `tool_model` 显式指定。当前账号实测 DeepSeek 两个模型都支持 function calling。
 - Planner/Writer 走 plan/write 模型（无工具），可以使用更强的推理模型。

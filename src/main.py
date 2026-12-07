@@ -173,8 +173,8 @@ def check_env() -> int:
 
     env_path = PROJECT_ROOT / ".env"
     keys = [
-        "DEEPSEEK_API_KEY", "ZHIPU_API_KEY", "EMBEDDING_API_KEY",
-        "TAVILY_API_KEY", "OPENAI_API_KEY", "GITHUB_TOKEN",
+        "SILICONFLOW_API_KEY", "DEEPSEEK_API_KEY", "ZHIPU_API_KEY",
+        "EMBEDDING_API_KEY", "TAVILY_API_KEY", "OPENAI_API_KEY", "GITHUB_TOKEN",
     ]
     file_keys = set()
     if env_path.exists():

@@ -43,3 +43,15 @@ def test_free_profile_parses():
     assert settings.embedding.model == "embedding-3"
     assert settings.embedding.base_url.startswith("https://open.bigmodel.cn")
     assert settings.embedding.send_dimensions is True
+
+
+def test_siliconflow_profile_parses():
+    profile = PROJECT_ROOT / "config.siliconflow.yaml"
+    if not profile.exists():
+        return
+    settings = load_settings(path=str(profile))
+    assert settings.llm.provider == "siliconflow"
+    assert settings.llm.easy_model == "deepseek-ai/DeepSeek-V4.1-Flash"
+    assert settings.llm.hard_model == "deepseek-ai/DeepSeek-V4-Pro"
+    assert settings.embedding.model == "BAAI/bge-m3"
+    assert settings.embedding.base_url == "https://api.siliconflow.cn/v1"

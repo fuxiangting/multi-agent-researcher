@@ -1,0 +1,71 @@
+# =============================================================================
+# SiliconFlow profile (models chosen and verified against /v1/models)
+#
+# Model choice:
+#   easy/medium : deepseek-ai/DeepSeek-V4.1-Flash
+#   hard        : deepseek-ai/DeepSeek-V4-Pro
+#   embedding   : BAAI/bge-m3 (1024 dims)
+#
+# !!! Current account state !!!
+# The key (SILICONFLOW_API_KEY) is valid, but the account returns
+# HTTP 402 "account balance is insufficient" for every tested model,
+# including BAAI/bge-m3.  Top up at https://cloud.siliconflow.cn/ first;
+# until then use the default config.yaml (DeepSeek).
+#
+# Run after topping up:
+#   python -m src.main "..." --config config.siliconflow.yaml
+# =============================================================================
+mode: auto
+
+llm:
+  provider: "siliconflow"
+  base_url: "https://api.siliconflow.cn/v1"
+  api_key: "${SILICONFLOW_API_KEY}"
+  model: "deepseek-ai/DeepSeek-V4.1-Flash"
+  planner_model: "deepseek-ai/DeepSeek-V4-Pro"
+  worker_model: "deepseek-ai/DeepSeek-V4.1-Flash"
+  easy_model: "deepseek-ai/DeepSeek-V4.1-Flash"
+  medium_model: "deepseek-ai/DeepSeek-V4.1-Flash"
+  hard_model: "deepseek-ai/DeepSeek-V4-Pro"
+  tool_model: ""
+  difficulty_routing: true
+  easy_threshold: 0.30
+  hard_threshold: 0.60
+  temperature: 0.2
+  max_tokens: 4096
+  timeout: 120
+  max_retries: 1
+  tiers:
+    easy:
+      provider: "siliconflow"
+      base_url: "https://api.siliconflow.cn/v1"
+      api_key: "${SILICONFLOW_API_KEY}"
+      model: "deepseek-ai/DeepSeek-V4.1-Flash"
+    medium:
+      provider: "siliconflow"
+      base_url: "https://api.siliconflow.cn/v1"
+      api_key: "${SILICONFLOW_API_KEY}"
+      model: "deepseek-ai/DeepSeek-V4.1-Flash"
+    hard:
+      provider: "siliconflow"
+      base_url: "https://api.siliconflow.cn/v1"
+      api_key: "${SILICONFLOW_API_KEY}"
+      model: "deepseek-ai/DeepSeek-V4-Pro"
+      tool_model: "deepseek-ai/DeepSeek-V4-Pro"
+
+embedding:
+  provider: "openai"
+  model: "BAAI/bge-m3"
+  base_url: "https://api.siliconflow.cn/v1"
+  api_key: "${SILICONFLOW_API_KEY}"
+  dim: 1024
+  send_dimensions: false
+
+search:
+  provider: auto
+  max_results: 5
+  tavily_api_key: "${TAVILY_API_KEY}"
+  cache_size: 256
+  cache_ttl: 900
+  request_timeout: 25
+  retries: 2

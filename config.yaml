@@ -1,24 +1,22 @@
 # =============================================================================
 # Runtime mode
-#   auto    -> real when OPENAI_API_KEY is present, otherwise offline
-#   real    -> OpenAI-compatible LLM + live search (Tavily/DuckDuckGo)
+#   auto    -> real when a provider API key is present, otherwise offline
+#   real    -> OpenAI-compatible LLM + live search (Tavily/GitHub/arXiv)
 #   offline -> deterministic MockLLM + fixture corpus (demo/tests only)
 # =============================================================================
 mode: auto
 
 llm:
-  # The default provider is DeepSeek (OpenAI-compatible).  To use OpenAI
-  # instead, set provider: openai and fill OPENAI_API_KEY / OPENAI_BASE_URL.
+  # Working default: DeepSeek.  SiliconFlow profile (with the same chosen
+  # models) is available as config.siliconflow.yaml once its balance is topped
+  # up; the current SiliconFlow key returns 402 balance-insufficient.
   provider: "deepseek"
   base_url: "https://api.deepseek.com/v1"
-  # DEEPSEEK_API_KEY is preferred; OPENAI_API_KEY is used as a fallback for
-  # setups whose only key is a DeepSeek key.
   api_key: "${DEEPSEEK_API_KEY}"
   model: "deepseek-flash"
   planner_model: "deepseek-v4-pro"
   worker_model: "deepseek-flash"
-  # Difficulty-aware routing: DeepSeek only by default.
-  # easy/medium -> deepseek-flash; hard/advanced research -> deepseek-v4-pro.
+  # Difficulty-aware routing: easy/medium flash, hard/advanced research pro.
   easy_model: "deepseek-flash"
   medium_model: "deepseek-flash"
   hard_model: "deepseek-v4-pro"
@@ -38,12 +36,6 @@ llm:
   # ---------------------------------------------------------------------------
   # Per-difficulty providers.  Default is DeepSeek for every tier.
   # easy/medium -> deepseek-flash; hard/advanced research -> deepseek-v4-pro.
-  # To use Zhipu for hard instead, replace the hard block with:
-  #   provider: "zhipu"
-  #   base_url: "https://open.bigmodel.cn/api/paas/v4"
-  #   api_key: "${ZHIPU_API_KEY}"
-  #   model: "glm-4.5-flash"
-  #   tool_model: "glm-4-flash"
   # If a cross-provider tier has no key it is inactive and falls back to the
   # default provider's hard_model, so a missing key never causes a 401.
   # ---------------------------------------------------------------------------
@@ -66,16 +58,11 @@ llm:
       tool_model: "deepseek-v4-pro"
 
 embedding:
-  # Zero-key default.  For better semantic recall, the most convenient option
-  # is Jina (EMBEDDING_API_KEY, free 10M tokens one-time), or Zhipu
-  # embedding-3 if you have a ZHIPU_API_KEY:
-  #
-  # provider: openai
-  # base_url: "https://open.bigmodel.cn/api/paas/v4"
-  # api_key: "${ZHIPU_API_KEY}"
-  # model: "embedding-3"
-  # dim: 1024
-  # send_dimensions: true
+  # Zero-key local default.  Free/better alternatives:
+  #   - Jina: EMBEDDING_API_KEY + https://api.jina.ai/v1 + jina-embeddings-v3
+  #   - SiliconFlow BGE-M3: SILICONFLOW_API_KEY + https://api.siliconflow.cn/v1
+  #     (needs SiliconFlow balance for this account)
+  #   - Zhipu embedding-3: ZHIPU_API_KEY + https://open.bigmodel.cn/api/paas/v4
   provider: local          # auto | openai | local
   model: "text-embedding-3-small"
   base_url: ""
