@@ -9,6 +9,10 @@ lxml>=5.0
 PyYAML>=6.0
 ddgs>=9.0
 
+# Web dashboard
+fastapi>=0.110
+uvicorn>=0.29
+
 # Optional orchestration backend (used by the langgraph demo scenario)
 langgraph>=1.0
 

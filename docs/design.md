@@ -1026,4 +1026,71 @@ notepad .env
 
 ---
 
-*最后更新：2026-12-07*
+## 9. Web 演示界面
+
+**位置**：`web/server.py`、`web/static/`、`run_web.py`。
+
+### 9.1 架构
+
+```text
+Browser (index.html + app.js)
+   │ POST /api/runs
+   ▼
+FastAPI server
+   │ asyncio.create_task
+   ▼
+HarnessRuntime (per run)
+   │ EventBus.subscribe
+   ▼
+run.events (replayable) + run.queue (wakeup)
+   │ GET /api/runs/{id}/events (SSE)
+   ▼
+Browser EventSource → timeline / metrics / report
+```
+
+- 每次运行独立 `run_id`，输出目录 `output/web/<run_id>/`；
+- SSE 支持**重放**：客户端晚连也能看到完整事件；
+- 引擎没有为 UI 加特殊分支，UI 只是事件消费者；
+- `/api/config` 返回脱敏配置（不返回 Key）。
+
+### 9.2 页面
+
+| Tab | 内容 |
+|---|---|
+| 调研工作台 | 主题、架构（mq/direct/single）、Worker 数、规划角度、实时时间线、指标、评测、报告 |
+| 软件协作链 | 需求、Architect → Coder → Reviewer → Tuner、审查回环、PASS/FAIL、产物、图结构 |
+
+截图：
+
+- [web-research.png](screenshots/web-research.png)
+- [web-software.png](screenshots/web-software.png)
+
+### 9.3 事件映射
+
+| Event | UI 展示 |
+|---|---|
+| `run_started` | 开始运行 |
+| `plan_created` | 子问题、难度、模型 |
+| `model_routed` | tier → model |
+| `a2a_sent/received` | sender → receiver |
+| `tool_call` | 工具、成功/失败、延迟 |
+| `memory_compacted` | 移除条数、token before→after、long-term 增量 |
+| `loop_detected` | 重复工具与次数 |
+| `node_started/finished` | 软件链节点 |
+| `evaluation_finished` | success/score/coverage/citation |
+| `run_finished` | 总耗时、来源数 |
+| `run_result` | 报告 / 软件链结果 |
+| `run_error` | 错误（402、超时、Key 缺失等） |
+
+### 9.4 运行
+
+```bash
+python run_web.py
+# http://127.0.0.1:8000
+```
+
+默认离线；切「真实 API」时使用 `config.yaml` / `.env` 的 Provider。
+
+---
+
+*最后更新：2026-12-08*

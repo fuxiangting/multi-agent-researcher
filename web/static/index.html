@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Multi-Agent Research Harness</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="bg"></div>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo">MA</div>
+        <div>
+          <h1>Multi-Agent Research Harness</h1>
+          <p>Planner · ReAct · A2A · Harness · Self-Evolution</p>
+        </div>
+      </div>
+      <div class="top-status" id="topStatus"></div>
+    </header>
+
+    <nav class="tabs">
+      <button class="tab active" data-tab="research">🔎 调研工作台</button>
+      <button class="tab" data-tab="software">🧩 软件协作链</button>
+      <div class="spacer"></div>
+      <div class="run-state idle" id="runState">空闲</div>
+    </nav>
+
+    <main class="layout">
+      <aside class="panel controls">
+        <div id="researchControls">
+          <label class="field">
+            <span>调研主题</span>
+            <textarea id="topic" rows="3">RAG 技术最新进展</textarea>
+          </label>
+          <div class="chips" id="topicChips"></div>
+          <label class="field">
+            <span>编排架构</span>
+            <div class="segmented" id="architecture">
+              <button data-value="mq" class="active">MQ + A2A</button>
+              <button data-value="direct">直接调用</button>
+              <button data-value="single">单 Agent</button>
+            </div>
+          </label>
+          <div class="two">
+            <label class="field">
+              <span>Worker 数 <b id="workersVal">3</b></span>
+              <input type="range" id="workers" min="1" max="6" value="3" />
+            </label>
+            <label class="field">
+              <span>规划角度 <b id="anglesVal">3</b></span>
+              <input type="range" id="angles" min="1" max="5" value="3" />
+            </label>
+          </div>
+        </div>
+
+        <div id="softwareControls" class="hidden">
+          <label class="field">
+            <span>需求</span>
+            <textarea id="requirement" rows="7">实现告警分析函数，统计 CPU 超阈值次数并按设备聚合</textarea>
+          </label>
+          <p class="hint">
+            Architect → Coder → Reviewer → Tuner。Reviewer 会真实运行边界测试；
+            不通过会回环 Coder，超过上限降级 Tuner。
+          </p>
+        </div>
+
+        <label class="field">
+          <span>运行模式</span>
+          <select id="mode">
+            <option value="offline">离线演示（Mock LLM + fixtures）</option>
+            <option value="real">真实 API（config.yaml / .env）</option>
+          </select>
+        </label>
+
+        <button class="primary" id="runBtn">🚀 开始运行</button>
+        <div class="notice" id="notice">离线模式无需 API Key；真实模式使用 config.yaml 中的 Provider。</div>
+      </aside>
+
+      <section class="panel timeline-panel">
+        <div class="panel-head">
+          <h2>运行时间线</h2>
+          <span id="eventCount">0 条事件</span>
+        </div>
+        <div class="timeline" id="timeline">
+          <div class="empty">点击「开始运行」，查看 Planner → Worker → Writer 的实时事件。</div>
+        </div>
+      </section>
+
+      <aside class="panel result-panel">
+        <div class="metrics" id="metrics">
+          <div class="metric"><span>Tokens</span><b id="mTokens">0</b></div>
+          <div class="metric"><span>成本</span><b id="mCost">$0.0000</b></div>
+          <div class="metric"><span>工具调用</span><b id="mTools">0</b></div>
+          <div class="metric"><span>A2A</span><b id="mA2A">0</b></div>
+          <div class="metric"><span>来源</span><b id="mSources">0</b></div>
+          <div class="metric"><span>墙钟</span><b id="mWall">0.0s</b></div>
+        </div>
+
+        <div class="eval hidden" id="evalPanel">
+          <div class="panel-head"><h2>评测</h2><span id="evalSuccess"></span></div>
+          <div class="score-row"><div class="score" id="evalScore">0</div><div class="score-label">质量总分</div></div>
+          <div class="bars" id="evalBars"></div>
+          <div class="eval-detail" id="evalDetail"></div>
+        </div>
+
+        <div class="report hidden" id="reportPanel">
+          <div class="panel-head">
+            <h2>报告</h2>
+            <div class="actions">
+              <button id="downloadBtn">下载 .md</button>
+              <button id="copyBtn">复制 JSON</button>
+            </div>
+          </div>
+          <article class="markdown" id="reportBody"></article>
+        </div>
+
+        <div class="software hidden" id="softwarePanel">
+          <div class="panel-head"><h2>软件协作链结果</h2><span id="swVerdict"></span></div>
+          <div class="sw-meta" id="swMeta"></div>
+          <div class="sw-history" id="swHistory"></div>
+          <div class="sw-artifacts" id="swArtifacts"></div>
+          <pre class="graph" id="swGraph"></pre>
+        </div>
+      </aside>
+    </main>
+
+    <footer class="footer">
+      <span>离线演示：确定性 Mock LLM + fixture 语料</span>
+      <span>真实模式：按 config.yaml 的 tier 路由到不同 Provider</span>
+    </footer>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

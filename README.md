@@ -96,6 +96,39 @@ pip install -r requirements-dev.txt
 
 > 浏览器自动化真实路径需要额外下载 Chromium：`playwright install chromium`。未安装时 `browser_open` 会返回明确的安装提示，不会静默降级。
 
+### 3.1 Web 演示界面（推荐）
+
+无需 Node，FastAPI + 原生 HTML/CSS/JS：
+
+```bash
+conda activate ma-researcher
+python run_web.py
+# 浏览器打开 http://127.0.0.1:8000
+```
+
+- **默认离线模式**：Mock LLM + fixture 语料，不需要任何 API Key；
+- 左侧选主题/架构/Worker 数/规划角度，点击「开始调研」；
+- 中间实时时间线：Plan、模型路由、A2A 消息、工具调用、记忆压缩、评测；
+- 右侧：tokens/成本/工具/A2A/来源/墙钟、四维评测、Markdown 报告、下载 .md、复制 JSON；
+- 「软件协作链」标签页：Architect → Coder → Reviewer → Tuner，展示审查回环、PASS/FAIL、产物与图结构；
+- 运行模式可切「真实 API」，会使用 `config.yaml`/`.env` 的 Provider；402/超时会在时间线显示错误。
+
+![调研工作台](docs/screenshots/web-research.png)
+
+![软件协作链](docs/screenshots/web-software.png)
+
+**实现方式**：`web/server.py` 为每次运行创建一个 `HarnessRuntime`，把 `EventBus` 的事件桥接到 SSE（`/api/runs/{id}/events`）；前端用 `EventSource` 消费并渲染。引擎代码没有为 UI 做任何特殊分支。
+
+**Web API**：
+
+| 方法 | 路径 | 作用 |
+|---|---|---|
+| `GET` | `/api/config` | 脱敏后的 Provider/tier/embedding 配置 + 示例主题 |
+| `POST` | `/api/runs` | 创建调研/软件链运行，返回 `run_id` |
+| `GET` | `/api/runs/{id}` | 查询状态、结果、事件数 |
+| `GET` | `/api/runs/{id}/events` | SSE 事件流（支持重放） |
+| `GET` | `/api/health` | 健康检查 |
+
 ---
 
 ## 4. 十个演示场景分别证明什么
@@ -478,6 +511,10 @@ python -m src.main "RAG 技术最新进展" --config config.siliconflow.yaml
 ```text
 multi-agent-researcher/
 ├── run_demo.py                 # 一键演示（10 个场景）
+├── run_web.py                  # Web 演示入口
+├── web/
+│   ├── server.py               # FastAPI + SSE
+│   └── static/                 # index.html / styles.css / app.js
 ├── src/
 │   ├── main.py                 # 真实模式 CLI
 │   ├── config.py               # 配置 / 模式 / 权限矩阵
@@ -507,7 +544,8 @@ multi-agent-researcher/
 │   ├── design.md               # 完整算法、调用时机与设计思路
 │   ├── function_reference.md   # 自动生成的全函数签名/docstring 索引
 │   ├── architecture.md         # 架构设计
-│   └── interview.md            # 面试讲解与追问
+│   ├── interview.md            # 面试讲解与追问
+│   └── screenshots/            # Web 演示截图
 ├── config.yaml                 # 默认 DeepSeek 配置
 ├── config.free.yaml            # 免费方案：智谱 GLM + 智谱 embedding-3
 ├── config.siliconflow.yaml     # SiliconFlow 方案（V4.1-Flash/V4-Pro + BGE-M3）
@@ -540,7 +578,7 @@ pytest
 - GitHub/arXiv 解析与离线域名过滤；
 - 离线研究链路与软件协作链端到端。
 
-当前结果：`41 passed`。
+当前结果：`44 passed`。
 
 ---
 
