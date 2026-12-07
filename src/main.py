@@ -59,6 +59,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--playbook", help="path to a playbook JSON (self-evolution policy)")
     parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
     parser.add_argument(
+        "--check-env",
+        action="store_true",
+        help="show the .env path and which keys are set (never prints values)",
+    )
+    parser.add_argument(
         "--check-sources",
         action="store_true",
         help="check Tavily / GitHub / arXiv connectivity without calling the LLM",
@@ -89,6 +94,8 @@ async def run(args: argparse.Namespace) -> int:
         settings.harness.audit_file = str(Path(args.output) / "audit.jsonl")
         settings.ensure_dirs()
 
+    if args.check_env:
+        return check_env()
     if args.check_sources:
         return await check_sources(settings)
     if args.check_llm:
@@ -158,6 +165,41 @@ async def run(args: argparse.Namespace) -> int:
             print("\n" + report.format_markdown())
         print(f"\nrun_id: {result.run_id}")
     return 0 if (report is None or report.success) else 1
+
+
+def check_env() -> int:
+    """Show where keys should live and which ones are populated (values masked)."""
+    from src.config import PROJECT_ROOT
+
+    env_path = PROJECT_ROOT / ".env"
+    keys = [
+        "DEEPSEEK_API_KEY", "ZHIPU_API_KEY", "EMBEDDING_API_KEY",
+        "TAVILY_API_KEY", "OPENAI_API_KEY", "GITHUB_TOKEN",
+    ]
+    file_keys = set()
+    if env_path.exists():
+        for line in env_path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            name, value = line.split("=", 1)
+            if value.strip().strip('"').strip("'"):
+                file_keys.add(name.strip())
+
+    print("=" * 70)
+    print("env check")
+    print(f"file       : {env_path}")
+    print(f"exists     : {env_path.exists()}")
+    print("gitignored : yes (.env is never committed)")
+    print("=" * 70)
+    for key in keys:
+        state = "set" if os.environ.get(key) else "missing"
+        source = "yes" if key in file_keys else "no"
+        print(f"{key:<20} {state:<8} in .env: {source}")
+    print("=" * 70)
+    print("Edit it with:  notepad .env   (or: code .env)")
+    print("Do NOT paste real keys into .env.example; that file is tracked by Git.")
+    return 0
 
 
 async def check_sources(settings) -> int:
@@ -253,11 +295,15 @@ async def check_llm(settings) -> int:
     print(f"default    : provider={settings.llm.provider} model={settings.llm.model} key={'set' if settings.llm.api_key else 'missing'}")
     for tier in ("easy", "medium", "hard"):
         cfg = settings.llm.tiers.get(tier)
+        active = settings.llm.tier_active(tier)
         if cfg:
+            provider = (cfg.provider or settings.llm.provider) if active else settings.llm.provider
+            model = settings.llm.model_for_tier(tier, "question")
+            note = "" if active else " (inactive -> fallback)"
             print(
-                f"{tier:<10} : provider={cfg.provider or settings.llm.provider} "
-                f"model={cfg.model or settings.llm.model_for_tier(tier)} "
-                f"tool_model={cfg.tool_model or '-'} key={'set' if cfg.api_key else 'fallback'}"
+                f"{tier:<10} : provider={provider} model={model} "
+                f"tool_model={(cfg.tool_model if active else '-') or '-'} "
+                f"key={'set' if active else 'missing'}{note}"
             )
         else:
             print(f"{tier:<10} : no tier override -> {settings.llm.model_for_tier(tier)}")

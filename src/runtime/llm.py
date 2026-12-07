@@ -308,9 +308,9 @@ def build_llm(settings: Settings) -> LLMClient:
     for tier, cfg in settings.llm.tiers.items():
         if not (cfg.base_url or cfg.api_key or cfg.model or cfg.tool_model):
             continue
-        if not (cfg.api_key.strip() or settings.llm.api_key.strip()):
+        if not settings.llm.tier_active(tier):
             # No usable key for this tier; let it fall back to the default
-            # client instead of constructing an unauthenticated client.
+            # client/model instead of constructing an unauthenticated client.
             continue
         tier_clients[tier] = OpenAILLM(_tier_settings(settings.llm, cfg))
 

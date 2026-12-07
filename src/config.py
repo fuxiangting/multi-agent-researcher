@@ -110,20 +110,36 @@ class LLMSettings:
     # tier name -> provider/model overrides (easy / medium / hard)
     tiers: Dict[str, TierSettings] = field(default_factory=dict)
 
+    def tier_active(self, tier: str) -> bool:
+        """A tier is usable only when its provider has a real key.
+
+        Cross-provider tiers must not silently borrow the default provider's
+        key (that would send a DeepSeek key to Zhipu or vice versa).
+        """
+        cfg = self.tiers.get(tier)
+        if not cfg:
+            return False
+        same_provider = not cfg.provider or cfg.provider.lower() == (self.provider or "").lower()
+        if not same_provider:
+            return bool(cfg.api_key.strip())
+        return bool(cfg.api_key.strip() or self.api_key.strip())
+
     def model_for_tier(self, tier: str, kind: str = "question") -> str:
         cfg = self.tiers.get(tier)
-        if cfg:
+        if cfg and self.tier_active(tier):
             if kind == "react" and cfg.tool_model:
                 return cfg.tool_model
             if cfg.model:
                 return cfg.model
         if kind == "react" and self.tool_model:
             return self.tool_model
+        # If the tier is inactive, fall back to the default provider's model
+        # (e.g. hard -> deepseek-v4-pro when ZHIPU_API_KEY is missing).
         return getattr(self, f"{tier}_model", self.worker_model)
 
     def provider_for_tier(self, tier: str) -> str:
         cfg = self.tiers.get(tier)
-        return cfg.provider if cfg and cfg.provider else self.provider
+        return cfg.provider if cfg and self.tier_active(tier) and cfg.provider else self.provider
 
 
 @dataclass
@@ -133,6 +149,9 @@ class EmbeddingSettings:
     base_url: str = ""
     api_key: str = ""
     dim: int = 256
+    # For APIs that support Matryoshka truncation (OpenAI text-embedding-3,
+    # Zhipu embedding-3).  Leave false for fixed-dimension models (BGE-M3).
+    send_dimensions: bool = False
 
 
 @dataclass
@@ -281,9 +300,9 @@ def load_settings(
             data = {k: _expand(v) for k, v in cfg.items() if k in tier_fields}
             parsed_tiers[name] = TierSettings(**data)
         settings.llm.tiers = parsed_tiers
-        for name, cfg in parsed_tiers.items():
-            if cfg.model:
-                setattr(settings.llm, f"{name}_model", cfg.model)
+        # Do NOT copy tier models into the top-level easy/medium/hard models:
+        # a cross-provider tier may be inactive (missing key), and the top-level
+        # model must remain the default provider's fallback.
 
     # Environment variables always win, so secrets never need to live in YAML.
     provider = (settings.llm.provider or "openai").lower()

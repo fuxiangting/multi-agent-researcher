@@ -57,18 +57,33 @@ llm:
       tool_model: "glm-4-flash"
 
 embedding:
-  # SiliconFlow exposes an OpenAI-compatible /v1/embeddings endpoint.
-  # BAAI/bge-m3 is free on the .cn platform (1024 dims, strong Chinese recall).
+  # Most convenient: reuse ZHIPU_API_KEY for embedding-3 (same endpoint/key).
+  # 1024 dims; paid but cheap (~¥0.5 / 1M tokens), no extra signup.
   provider: "openai"
-  base_url: "https://api.siliconflow.cn/v1"
-  api_key: "${EMBEDDING_API_KEY}"
-  model: "BAAI/bge-m3"
+  base_url: "https://open.bigmodel.cn/api/paas/v4"
+  api_key: "${ZHIPU_API_KEY}"
+  model: "embedding-3"
   dim: 1024
+  send_dimensions: true
 
-# If you do not want an embedding key, replace the block above with:
-# embedding:
-#   provider: local
-#   dim: 256
+  # Alternatives (uncomment one and remove the block above):
+  #
+  # Jina free (10M tokens one-time, no real-name):
+  # provider: "openai"
+  # base_url: "https://api.jina.ai/v1"
+  # api_key: "${EMBEDDING_API_KEY}"
+  # model: "jina-embeddings-v3"
+  #
+  # SiliconFlow free BGE-M3 (real-name required on .cn):
+  # provider: "openai"
+  # base_url: "https://api.siliconflow.cn/v1"
+  # api_key: "${EMBEDDING_API_KEY}"
+  # model: "BAAI/bge-m3"
+  # dim: 1024
+  #
+  # Zero-key local fallback:
+  # provider: local
+  # dim: 256
 
 search:
   provider: auto          # Tavily when TAVILY_API_KEY is set

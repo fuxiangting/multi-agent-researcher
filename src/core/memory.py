@@ -94,9 +94,13 @@ class OpenAIEmbedding(Embedder):
         self._client = AsyncOpenAI(api_key=api_key, base_url=base_url)
         self.model = model
         self.dim = dim
+        self.send_dimensions = bool(getattr(settings.embedding, "send_dimensions", False))
 
     async def embed(self, texts: List[str]) -> List[List[float]]:
-        response = await self._client.embeddings.create(model=self.model, input=texts)
+        kwargs: Dict[str, Any] = {"model": self.model, "input": texts}
+        if self.send_dimensions and self.dim:
+            kwargs["dimensions"] = int(self.dim)
+        response = await self._client.embeddings.create(**kwargs)
         vectors = [item.embedding for item in response.data]
         self.dim = len(vectors[0]) if vectors else self.dim
         return vectors
@@ -126,6 +130,7 @@ def build_embedder(settings) -> Embedder:
         api_key=api_key,
         base_url=base_url or settings.llm.base_url,
         model=settings.embedding.model,
+        dim=settings.embedding.dim,
     )
 
 

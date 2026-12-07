@@ -218,11 +218,12 @@ ReAct 三层闸全部是确定性代码：最大步数、重复模式检测（�
 
 **实现**：
 - `LLMSettings.tiers`：easy/medium/hard 各自配置 `provider / base_url / api_key / model / tool_model`；
-- `RoutingLLM` 按 `tier` 选择底层客户端，所以 easy 可以接 DeepSeek、hard 可以接 OpenAI；
+- `RoutingLLM` 按 `tier` 选择底层客户端；默认 easy/medium 走 DeepSeek，hard 走智谱 GLM-4.5-Flash；
+- `tier_active()` 做跨 Provider Key 隔离：智谱 tier 不会误用 DeepSeek Key；ZHIPU Key 缺失时 hard 自动回退 `deepseek-v4-pro`；
 - `ModelRouter` 用确定性特征分类（长度、复杂词、简单词、问句数量、技术信号），不额外调用 LLM；
-- 工具型 Agent 走 `tool_model`：不同 Provider/model 的 function calling 支持不同，用 `tool_model` 显式隔离；当前账号的 `deepseek-flash` / `deepseek-v4-pro` 都支持工具调用；
-- Planner/Writer 无工具调用，可以走 reasoner；
-- `--check-llm` 会对 default/easy/medium/hard 各发一个极小请求验证连通性。
+- 工具型 Agent 走 `tool_model`；当前账号的 DeepSeek 两个模型都支持工具调用；
+- Planner/Writer 无工具调用，可以走更强的推理模型；
+- `--check-env` 看 `.env` 路径/Key 状态，`--check-llm` 验证 default/easy/medium/hard 连通性。
 
 **为什么这么做**：简单问题用便宜模型控制成本，复杂规划/综合用强模型；把“模型能力”和“工具兼容性”分开配置，避免一个 tier 的模型不支持 function calling 拖垮整条链路。
 
@@ -275,7 +276,7 @@ python run_demo.py --scenario evolution   # 自进化 A/B
 - 当前网络下 DuckDuckGo 直连会超时，真实搜索推荐 Tavily Key；GitHub/arXiv API 与 Playwright 浏览器自动化已实测通过。
 - 当前机器的 OpenAI Key 返回 401 且 `api.openai.com` 连接超时；DeepSeek 端点可达，因此默认走 DeepSeek。换网络/Key 后可在 `config.yaml` 切回 OpenAI。
 - 本账号可用的 DeepSeek 模型是 `deepseek-flash` 与 `deepseek-v4-pro`（两者都实测支持 function calling）；`tool_model` 用于换 Provider 时显式指定工具模型。
-- DeepSeek 不提供 embedding，默认 `embedding.provider: local`；需要更好语义召回时配置独立 embedding 端点。
+- Embedding 默认 `local`（零 Key）；最省事的是智谱 `embedding-3`（复用 ZHIPU Key，1024 维，¥0.5/M tokens）；免费可选 Jina（10M 一次性）或 SiliconFlow BGE-M3（需实名）。
 - LangGraph 后端用 MemorySaver 做对照；持久化恢复是自研 SQLite checkpointer。
 - 自进化只改策略（Playbook），不改代码；A/B 套件小，生产需要更大评测集和在线反馈。
 - 如果被追问企业级差距：可观测性、鉴权、多租户、跨机队列、灰度发布、真实用户反馈，这些是下一步。

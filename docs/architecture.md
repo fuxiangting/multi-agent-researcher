@@ -233,17 +233,18 @@ long_term:  FAISS IndexFlatIP     # 旧原文向量 + records[id]
   4. 效率（tokens / cost / wall time / LLM calls / tool calls）；
   5. 稳定性（loop / max_steps / retry / denied / invalid / budget / dead / citation error）。
 
-### 4.11 难度路由与多 Provider（DeepSeek / OpenAI）
+### 4.11 难度路由与多 Provider（DeepSeek / Zhipu / OpenAI）
 
 `src/runtime/model_router.py` + `src/runtime/llm.py`：
 
 - `ModelRouter` 用确定性特征给任务打分：长度、复杂词（设计/架构/权衡/证明/编排/幂等/一致性/崩溃恢复…）、简单词（是什么/定义/列出…）、问句数量、技术信号；映射到 easy / medium / hard。
 - `LLMSettings.tiers` 为每个 tier 配置独立的 `provider / base_url / api_key / model / tool_model`。
-- `RoutingLLM` 按 `tier` 选择底层 `OpenAILLM` 客户端，因此 easy 可以接 DeepSeek、hard 可以接 OpenAI，互不影响。
-- 工具型 Agent（Searcher/Reader/…）走 `tool_model`。不同 Provider/model 对 function calling 的支持不同，用 `tool_model` 显式指定可避免“推理模型不支持工具”拖垮链路。当前账号实测 `deepseek-flash` 与 `deepseek-v4-pro` 都支持 function calling。
-- Planner/Writer 走 plan/write 模型（无工具），可以使用 reasoner。
-- 默认 `embedding.provider: local`，因为 DeepSeek 不提供 embedding；需要更好语义召回时配置 OpenAI 兼容 embedding 端点。
-- `python -m src.main --check-llm` 会对 default/easy/medium/hard 各发一个极小请求，验证每个 Provider 是否可用。
+- `RoutingLLM` 按 `tier` 选择底层 `OpenAILLM` 客户端。默认配置：easy/medium → DeepSeek `deepseek-flash`；hard → 智谱 `glm-4.5-flash`（工具调用 `glm-4-flash`）。
+- `tier_active()` 做跨 Provider 的 Key 隔离：智谱 tier 不会误用 DeepSeek Key。如果 `ZHIPU_API_KEY` 缺失，hard tier 自动回退 `deepseek-v4-pro`，不会 401。
+- 工具型 Agent（Searcher/Reader/…）走 `tool_model`；不同 Provider/model 对 function calling 的支持不同，用 `tool_model` 显式指定。当前账号实测 DeepSeek 两个模型都支持 function calling。
+- Planner/Writer 走 plan/write 模型（无工具），可以使用更强的推理模型。
+- Embedding：默认 `local`（零 Key，演示级）；最省事的是智谱 `embedding-3`（复用 `ZHIPU_API_KEY`，1024 维，¥0.5/M tokens，OpenAI 风格 `/embeddings`）；免费可选 Jina `jina-embeddings-v3`（10M 一次性）或 SiliconFlow BGE-M3（需实名）。
+- `python -m src.main --check-env` 打印 `.env` 路径和 Key 配置状态；`--check-llm` 对 default/easy/medium/hard 各发一个极小请求。
 
 ---
 

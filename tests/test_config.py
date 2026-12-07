@@ -40,5 +40,6 @@ def test_free_profile_parses():
     assert settings.llm.easy_model == "glm-4-flash"
     assert settings.llm.hard_model == "glm-4.5-flash"
     assert settings.llm.tiers["hard"].tool_model == "glm-4-flash"
-    assert settings.embedding.model == "BAAI/bge-m3"
-    assert settings.embedding.base_url.startswith("https://api.siliconflow.cn")
+    assert settings.embedding.model == "embedding-3"
+    assert settings.embedding.base_url.startswith("https://open.bigmodel.cn")
+    assert settings.embedding.send_dimensions is True
