@@ -53,6 +53,27 @@ def test_offline_research_via_web_api():
         result = status["result"]
         assert "[S" in result["report"]
         assert result["evaluation"]["success"] is True
+        assert result["sources"]
+        assert all(s.get("id") and s.get("url") for s in result["sources"])
+        refs = result["evaluation"]["quality"]["details"]["references"]
+        assert refs
+        assert not result["evaluation"]["quality"]["details"]["invalid_references"]
+
+
+def test_evolution_via_web_api():
+    """The dashboard evolution endpoint returns a promoted A/B result."""
+    with TestClient(app) as client:
+        created = client.post("/api/runs", json={"kind": "evolution", "mode": "offline"})
+        assert created.status_code == 200
+        run_id = created.json()["run_id"]
+        status = _wait(client, run_id, timeout=30.0)
+        assert status["status"] == "completed", status
+        result = status["result"]
+        assert result["decision"]["promoted"] is True
+        assert result["candidate"]["summary"]["success_rate"] >= result["baseline"]["summary"]["success_rate"]
+        assert result["candidate"]["summary"]["quality"] > result["baseline"]["summary"]["quality"]
+        assert result["actions"]
+        assert result["active_version"] == 1
 
 
 def test_offline_software_via_web_api():

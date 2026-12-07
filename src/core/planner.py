@@ -218,6 +218,9 @@ class PlannerAgent:
                 total_tokens=response.total_tokens,
                 cost_usd=response.cost_usd,
                 latency=response.latency,
+                model=response.model,
+                provider=response.provider,
+                tier=response.tier,
                 tool_calls=[],
             )
             plan = self._parse_plan(topic, response.content, worker_count)

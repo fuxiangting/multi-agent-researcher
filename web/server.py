@@ -11,6 +11,7 @@ import asyncio
 import json
 import time
 import uuid
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -21,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from src.config import load_settings
 from src.demo.fixtures import demo_topics
+from src.demo.scenarios import run_evolution_experiment
 from src.runtime.harness import HarnessRuntime
 
 WEB_DIR = Path(__file__).resolve().parent
@@ -32,7 +34,7 @@ app = FastAPI(title="Multi-Agent Research Harness", version="2.0.0")
 class RunRequest(BaseModel):
     """Payload accepted by ``POST /api/runs``."""
 
-    kind: str = Field(default="research", pattern="^(research|software)$")
+    kind: str = Field(default="research", pattern="^(research|software|evolution)$")
     mode: str = Field(default="offline", pattern="^(offline|real)$")
     topic: str = "RAG 技术最新进展"
     architecture: str = Field(default="mq", pattern="^(single|direct|mq)$")
@@ -184,6 +186,192 @@ async def _run_software(run: WebRun, req: RunRequest) -> None:
         })
 
 
+async def _run_evolution(run: WebRun, req: RunRequest) -> None:
+    """Run the offline self-evolution A/B experiment and stream its phases."""
+    try:
+        settings = _prepare_settings("offline", run.run_id)
+        _push(run, {
+            "type": "web_config",
+            "ts": time.time(),
+            "run_id": run.run_id,
+            "data": _masked_config(settings),
+        })
+
+        def progress(phase: str, payload: Dict[str, Any]) -> None:
+            _push(run, {
+                "type": f"evolution_{phase}",
+                "ts": time.time(),
+                "run_id": run.run_id,
+                "data": payload,
+            })
+
+        data = await run_evolution_experiment(settings, progress=progress)
+        data["config"] = _masked_config(settings)
+        run.result = data
+        run.status = "completed"
+        _push(run, {
+            "type": "run_result",
+            "ts": time.time(),
+            "run_id": run.run_id,
+            "kind": "evolution",
+            "data": data,
+        })
+    except Exception as exc:  # noqa: BLE001
+        run.status = "failed"
+        run.error = f"{type(exc).__name__}: {exc}"
+        _push(run, {
+            "type": "run_error",
+            "ts": time.time(),
+            "run_id": run.run_id,
+            "data": {"error": run.error},
+        })
+
+
+def _analyze_events(events: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Aggregate a run's event stream into chain-level analysis."""
+    a2a_types: Counter = Counter()
+    a2a_routes: Counter = Counter()
+    tools: Dict[str, Dict[str, Any]] = defaultdict(
+        lambda: {"calls": 0, "ok": 0, "failed": 0, "latency_sum": 0.0}
+    )
+    models: Dict[str, Dict[str, Any]] = defaultdict(
+        lambda: {"calls": 0, "tokens": 0, "cost_usd": 0.0}
+    )
+    tiers: Dict[str, Dict[str, Any]] = defaultdict(lambda: {"calls": 0, "tokens": 0})
+    agents: Dict[str, Dict[str, Any]] = defaultdict(
+        lambda: {"runs": 0, "steps": 0, "tokens": 0, "tools": 0}
+    )
+    memory = {"compactions": 0, "removed_messages": 0, "tokens_saved": 0, "long_term_added": 0}
+    guards: Counter = Counter()
+    plan: List[Dict[str, Any]] = []
+
+    for event in events:
+        kind = event.get("type")
+        data = event.get("data") or {}
+        if kind == "plan_created":
+            plan = [
+                {
+                    "id": q.get("id", ""),
+                    "question": q.get("question", ""),
+                    "difficulty": q.get("difficulty", ""),
+                    "model": q.get("model", ""),
+                }
+                for q in (data.get("subquestions") or [])
+            ]
+        elif kind == "a2a_sent":
+            a2a_types[data.get("msg_type", "?")] += 1
+            a2a_routes[f"{data.get('sender', '?')} → {data.get('receiver', '?')}"] += 1
+        elif kind == "tool_call":
+            name = data.get("tool", "?")
+            row = tools[name]
+            row["calls"] += 1
+            if data.get("ok"):
+                row["ok"] += 1
+            else:
+                row["failed"] += 1
+            row["latency_sum"] += float(data.get("latency", 0))
+        elif kind == "llm_call":
+            model = data.get("model", "?")
+            row = models[model]
+            row["calls"] += 1
+            row["tokens"] += int(data.get("total_tokens", 0))
+            row["cost_usd"] += float(data.get("cost_usd", 0))
+            tier = data.get("tier") or "(default)"
+            tiers[tier]["calls"] += 1
+            tiers[tier]["tokens"] += int(data.get("total_tokens", 0))
+        elif kind == "agent_finished":
+            name = data.get("agent", "?")
+            row = agents[name]
+            row["runs"] += 1
+            row["steps"] += int(data.get("steps", 0))
+            row["tokens"] += int(data.get("tokens", 0))
+            row["tools"] += int(data.get("tool_calls", 0))
+        elif kind == "memory_compacted":
+            memory["compactions"] += 1
+            memory["removed_messages"] += int(data.get("removed_messages", 0))
+            memory["tokens_saved"] += max(
+                0, int(data.get("tokens_before", 0)) - int(data.get("tokens_after", 0))
+            )
+            memory["long_term_added"] += int(data.get("long_term_added", 0))
+        elif kind == "loop_detected":
+            guards["loop_detections"] += 1
+        elif kind == "max_steps_reached":
+            guards["max_steps"] += 1
+        elif kind == "budget_exceeded":
+            guards["budget_exceeded"] += 1
+        elif kind == "retry":
+            guards["retries"] += 1
+        elif kind == "context_truncated":
+            guards["context_truncations"] += 1
+        elif kind == "tool_denied":
+            guards["tool_denied"] += 1
+        elif kind == "tool_invalid":
+            guards["tool_invalid"] += 1
+        elif kind == "agent_dead":
+            guards["agent_dead"] += 1
+
+    tool_rows = sorted(
+        [
+            {
+                "tool": name,
+                "calls": row["calls"],
+                "ok": row["ok"],
+                "failed": row["failed"],
+                "avg_latency": round(row["latency_sum"] / max(1, row["calls"]), 4),
+            }
+            for name, row in tools.items()
+        ],
+        key=lambda item: (-item["calls"], item["tool"]),
+    )
+    model_rows = sorted(
+        [
+            {
+                "model": model,
+                "calls": row["calls"],
+                "tokens": row["tokens"],
+                "cost_usd": round(row["cost_usd"], 6),
+            }
+            for model, row in models.items()
+        ],
+        key=lambda item: -item["calls"],
+    )
+    tier_rows = [
+        {"tier": tier, "calls": row["calls"], "tokens": row["tokens"]}
+        for tier, row in sorted(tiers.items())
+    ]
+    agent_rows = sorted(
+        [
+            {
+                "agent": name,
+                "runs": row["runs"],
+                "steps": row["steps"],
+                "tokens": row["tokens"],
+                "tools": row["tools"],
+            }
+            for name, row in agents.items()
+        ],
+        key=lambda item: (-item["tokens"], item["agent"]),
+    )
+    return {
+        "total_events": len(events),
+        "plan": plan,
+        "a2a": {
+            "by_type": dict(a2a_types),
+            "routes": [
+                {"route": route, "count": count}
+                for route, count in a2a_routes.most_common(20)
+            ],
+            "total": sum(a2a_types.values()),
+        },
+        "tools": tool_rows,
+        "models": model_rows,
+        "tiers": tier_rows,
+        "agents": agent_rows,
+        "memory": memory,
+        "guards": dict(guards),
+    }
+
+
 # ---------------------------------------------------------------------------
 # API
 # ---------------------------------------------------------------------------
@@ -216,7 +404,11 @@ async def create_run(req: RunRequest) -> Dict[str, str]:
     run_id = f"web_{int(time.time())}_{uuid.uuid4().hex[:6]}"
     run = WebRun(run_id=run_id, kind=req.kind, mode=req.mode)
     RUNS[run_id] = run
-    runner = _run_research if req.kind == "research" else _run_software
+    runner = {
+        "research": _run_research,
+        "software": _run_software,
+        "evolution": _run_evolution,
+    }[req.kind]
     run.task = asyncio.create_task(runner(run, req))
     return {"run_id": run_id, "kind": req.kind, "mode": req.mode}
 
@@ -237,6 +429,15 @@ async def get_run(run_id: str) -> Dict[str, Any]:
         "events": len(run.events),
         "elapsed": round(time.time() - run.started_at, 3),
     }
+
+
+@app.get("/api/runs/{run_id}/analysis")
+async def run_analysis(run_id: str) -> Dict[str, Any]:
+    """Return chain-level analysis of a run's event stream."""
+    run = RUNS.get(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="run not found")
+    return _analyze_events(run.events)
 
 
 @app.get("/api/runs/{run_id}/events")

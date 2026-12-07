@@ -240,6 +240,71 @@ ReAct 三层闸全部是确定性代码：最大步数、重复模式检测（�
 
 ---
 
+### Q20：引用可溯源怎么体现？
+
+**结论**：不是“报告里出现 URL”，而是“每个 `[S#]` 都能映射到一个真实来源，且来源是实际读过的”。
+
+**链路**：
+1. `BaseAgent._collect_sources` 只收集 `read_page/browser_*` 和结构化 `github_search/arxiv_search` 结果，不把普通搜索 snippet 当来源；
+2. `Planner._canonical_sources` 按 URL 去重，编号 `S1..Sn`；
+3. Writer prompt 只允许引用这些 `S#`，每个事实性结论后加 `[S#]`；
+4. `citation_check` 检查无效引用 + “带数字但无引用”的断言；
+5. 无效引用触发 Writer repair；仍失败记录 `citation_errors`；
+6. Evaluator 的 `citation_traceability = 0.7 * valid_ref_ratio + 0.3 * source_links_ratio`，权重 0.30；
+7. Web UI「引用溯源」面板列出每个 `[S#]` 的标题/URL/工具，并显示 `refs/invalid/links`。
+
+**诚实**：引用只证明“有来源”，不证明来源正确；需要人工抽检和时效性复核。
+
+### Q21：算法优化导致整体能力提升，怎么证明？需要数据集吗？
+
+**结论**：需要数据集；本项目用 3 条 fixture 主题做受控 A/B，证明的是“闭环和方向”，不是生产泛化。
+
+**优化对象**：不是模型权重，而是 Playbook 编排策略（workers、plan_angles、max_steps、require_citation、lessons）。
+
+**实测（离线 3 主题）**：
+
+| 版本 | workers | angles | require_citation | success | quality | coverage | citation |
+|---|---|---|---|---|---|---|---|
+| v0 | 1 | 2 | false | 0.00 | 0.575 | 0.75 | 0.14 |
+| v1 | 3 | 3 | true | 1.00 | 0.946 | 0.92 | 1.00 |
+
+决策 PROMOTED，score 0.259→0.976，cost x1.56。
+
+**因果**：angles 2→3 补齐第三类子问题（coverage ↑）；强制引用让 citation 0.14→1.00；3 workers 并行降低墙钟；lessons 注入后续 prompt。
+
+**生产怎么补**：
+- 100+ 查询，人工标注 gold sources/subquestions；
+- dev/test 切分，多 seed/多次运行，均值 + 置信区间；
+- 检索 Hit@10/MRR/NDCG + 报告 LLM-Judge + 人工抽检；
+- 在线 A/B + 成本/延迟 guardrail；不在 test 上调 prompt。
+
+### Q22：面试怎么讲清工作流、输入输出、中间状态、传递信息？
+
+**一句话**：输入 topic → Planner 产出 Plan JSON → A2A `task_dispatch` → Worker 返回 findings/sources → Writer 产出 `[S#]` 报告 → Evaluator 打分 → Evolution 改 Playbook。
+
+**四张表**：
+
+| 阶段 | 输入 | 输出 | 中间状态 | 传递信息 |
+|---|---|---|---|---|
+| Plan | topic | Plan JSON | 子问题/难度/model | `task_dispatch` payload |
+| Worker | 子问题 | findings/sources | ReAct messages、tool observations、memory | `task_result` payload |
+| Compose | findings/sources | report | canonical sources、citation errors | `[S#]` → URL |
+| Evaluate | report/sources/metrics | EvalReport | quality/stability/efficiency | success/score |
+| Evolve | eval reports | Playbook vN+1 | actions/changelog/lessons | A/B decision |
+
+**做了什么 / 怎么做 / 怎么迭代 / 效果**：
+- 做了什么：Planner/Worker/Writer + A2A + 三级记忆 + 工具治理 + 评测 + 自进化；
+- 怎么做：确定性代码兜底（三层闸、schema、权限、checkpoint），事件/指标可观测；
+- 怎么迭代：v0 → 诊断 → v1（angles/citation/workers）；
+- 效果：success 0→1、quality 0.575→0.946、citation 0.14→1.00、cost x1.56。
+
+**追问防守**：
+- 数据集多大？→ fixture 3 主题 smoke test；生产 100+、dev/test、多 seed。
+- 为什么不微调？→ 优化编排策略，模型不变；Playbook 可 A/B/回滚。
+- 怎么避免过拟合？→ held-out 主题、多 seed、线上 A/B，不在 test 上调 prompt。
+
+---
+
 ## 五、演示脚本（3 分钟版）
 
 ```bash

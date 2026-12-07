@@ -743,6 +743,151 @@ and budget_exceeded == 0
 
 **设计思路**：评测必须可复现、口径明确；启发式 judge 保证离线确定性，LLM judge 作为可选增强。
 
+### 4.12.1 引用可溯源：从工具结果到 [S#]
+
+**目标**：报告中每个事实性结论都能回到一个真实来源；没有来源支持的判断必须显式写“证据不足”，不能伪装成事实。
+
+**完整链路**：
+
+```text
+Searcher: search / github_search / arxiv_search / read_page
+  → 工具结果
+  → BaseAgent._collect_sources()
+      只收集“实际 read 的页面”和“结构化仓库/论文结果”
+      不把普通搜索 snippet 当来源
+  → Planner._canonical_sources()
+      按 URL 去重，重新编号 S1..Sn
+  → Writer prompt
+      只允许引用这些 S#；每个事实性结论后加 [S#]
+  → Writer 输出
+  → citation_check(report, sources)
+      ① 提取 [S#]，检查是否存在
+      ② 找“带数字但无引用”的句子
+      ③ 返回 unsupported / uncited_numeric_claims / coverage
+  → 无效引用 → Writer repair 一次
+  → Evaluator citation_traceability =
+      0.7 * valid_ref_ratio + 0.3 * source_links_ratio
+  → Web UI「引用溯源」面板
+      列出每个 [S#] 的标题/URL/来源工具，显示 refs/invalid/links
+```
+
+**关键代码**：
+
+- `BaseAgent._collect_sources`：只对 `read_page` / `browser_*` / `github_search` / `arxiv_search` 收集来源；
+- `PlannerAgent._canonical_sources`：URL 去重 + 重新编号；
+- `WriterAgent.compose`：system prompt 强制 `[S#]`；无效引用时 repair；
+- `verify.citation_check`：引用存在性 + 无来源数字断言；
+- `HeuristicJudge`：`citation_traceability` 单独一维，权重 0.30；
+- Web UI：`renderSources()` 把 `[S#]` 映射到可点击 URL。
+
+**为什么不是把所有搜索结果都当来源**：
+
+- search snippet 是“线索”，不是“证据”；
+- 如果把所有 snippet 都算来源，citation 会虚高，报告看起来“引用了”，实际没读；
+- 项目只把**实际读过的页面/结构化结果**计为来源。
+
+**诚实边界**：
+
+- 引用只能证明“有来源”，不能证明来源本身正确；
+- 需要人工抽检、来源质量评估、时效性复核；
+- 评测集上的 citation 是相对口径，不是“事实正确率”。
+
+### 4.12.2 算法优化、数据集与效果验证
+
+**优化对象不是模型权重，而是编排策略（Playbook）**：
+
+- `workers`：并行 Worker 数；
+- `plan_angles`：规划子问题数量；
+- `max_steps` / `repeat_limit`：ReAct 收敛策略；
+- `search_max_results`：检索广度；
+- `require_citation`：是否强制引用；
+- `lessons`：从失败中沉淀的提示约束。
+
+**验证集**：
+
+- `src/demo/fixtures.py` 的 3 个主题 × 3 个文档 × 3 个子问题，作为**受控小数据集**；
+- 同一套主题、同一 Mock LLM、同一评测口径，v0 和 v1 各跑一遍；
+- 评测指标：success rate、quality、coverage、citation、tokens、cost、wall time；
+- 自进化：`diagnose → propose → A/B → decide`，成本 guardrail `max_cost_increase=0.9`。
+
+**离线实测结果**（2026-12-08，3 条 fixture 主题）：
+
+| 版本 | workers | angles | require_citation | success | quality | coverage | citation | tokens |
+|---|---|---|---|---|---|---|---|---|
+| v0 baseline | 1 | 2 | false | 0.00 | 0.575 | 0.75 | 0.14 | 7,139 |
+| v1 candidate | 3 | 3 | true | 1.00 | 0.946 | 0.92 | 1.00 | 11,903 |
+
+决策：**PROMOTED**，score `0.259 → 0.976`，cost `x1.56`（在阈值内）。
+
+**因果解释**：
+
+1. `plan_angles 2→3`：补齐第三类子问题（概念/技术路线/工程挑战），coverage 0.75→0.92；
+2. `require_citation true`：强制 `[S#]`，citation 0.14→1.00；
+3. `workers 1→3`：并行降低墙钟时间；代价是 tokens 增加，但仍在预算内；
+4. `lessons` 注入：把“覆盖不足/必须有引用/并行 worker”写进后续 prompt。
+
+**需要数据集做验证吗？**
+
+需要。没有固定评测集，就无法区分“真的变好”和“这次模型随机性好”。但要区分两类验证：
+
+| 层级 | 本项目 | 生产建议 |
+|---|---|---|
+| 冒烟/闭环 | 3 条 fixture 主题，v0/v1 A/B | 100+ 查询，人工标注 gold sources/subquestions |
+| 统计显著性 | 单次运行，只能证明方向 | 多 seed/多次运行，均值 + 置信区间 |
+| 泛化 | 领域内 fixture | dev/test 切分，held-out 主题，避免在 test 上调 prompt |
+| 检索质量 | 关键词覆盖 + 引用存在性 | Hit@10 / MRR / NDCG + 人工相关性标注 |
+| 报告质量 | 启发式四维 + 可选 LLM judge | LLM-Judge + 人工抽检，人机不一致复查 |
+| 线上效果 | 无 | 在线 A/B、用户反馈、成本/延迟 guardrail |
+
+**诚实结论**：3 条 fixture 是 smoke test，只能证明“闭环和方向”，不足以证明生产泛化；但指标口径、A/B 方法和代码都在，换更大数据集可以直接复用。
+
+### 4.12.3 面试讲法：工作流 / 输入输出 / 中间状态 / 传递信息
+
+**30 秒锚点**：
+
+> 这是一个多 Agent 调研系统：Planner 拆子问题，Worker 并行检索，Writer 汇总成带 `[S#]` 引用的报告；外层有 A2A、三级记忆、评测和自进化闭环。我用 3 个固定主题做 A/B，v0 到 v1 的成功率 0→1、质量 0.575→0.946、引用 0.14→1.00。
+
+**工作流（输入 → 输出）**：
+
+```text
+输入 topic / requirement
+  → Planner: Plan JSON（子问题 + 难度 + model）
+  → A2A task_dispatch → Worker: findings + sources
+  → Planner: canonical sources S1..Sn
+  → Writer: report with [S#]
+  → Verify: citation_check + repair
+  → Evaluator: success / quality / efficiency / stability
+  → Evolution: diagnose → candidate Playbook → A/B → promote/reject
+```
+
+**输入 / 输出 / 中间状态 / 传递信息**：
+
+| 阶段 | 输入 | 输出 | 中间状态 | 传递信息 |
+|---|---|---|---|---|
+| Plan | topic | Plan JSON | subquestions、difficulty、model | `task_dispatch` payload |
+| Worker | 子问题 | findings、sources | ReAct messages、tool observations、memory | `task_result` payload |
+| Compose | findings、sources | report | canonical sources、citation errors | `[S#]` → URL 映射 |
+| Evaluate | report、sources、metrics | EvalReport | quality/stability/efficiency | success/score |
+| Evolve | eval reports | Playbook vN+1 | actions、changelog、lessons | A/B decision |
+
+**做了什么 / 怎么做 / 怎么迭代 / 效果**：
+
+| 维度 | 回答 |
+|---|---|
+| 做了什么 | Planner/Worker/Writer + A2A + 三级记忆 + 工具治理 + 评测 + 自进化 |
+| 怎么做 | 确定性代码兜底（三层闸、schema、权限、checkpoint）；事件/指标可观测 |
+| 怎么迭代 | v0 → 诊断（coverage/citation）→ v1（3 angles、强制引用、3 workers） |
+| 效果 | success 0→1、quality 0.575→0.946、citation 0.14→1.00、cost x1.56 |
+
+**高频追问**：
+
+- **引用怎么保证可溯源？** 只收集实际读过的来源；`[S#]` 强制；citation check；Writer repair；评测单独一维；UI 映射 URL。
+- **数据集多大？** fixture 3 主题用于 smoke test；生产 100+ 查询、dev/test 切分、多 seed、人工标注。
+- **为什么不微调模型？** 优化对象是编排策略；模型权重不变；Playbook 版本化、可 A/B、可回滚。
+- **怎么避免过拟合？** dev/test 分离、held-out 主题、多 seed、线上 A/B；不在 test 上调 prompt。
+- **指标口径？** success/quality/coverage/citation/structure/token/cost/wall；citation 是相对口径，不是事实正确率。
+- **失败怎么恢复？** A2A 幂等/重试/心跳；图节点 checkpoint/resume；工具 retry/fallback/circuit breaker。
+
 ---
 
 ### 4.13 检索源
@@ -1055,15 +1200,20 @@ Browser EventSource → timeline / metrics / report
 
 ### 9.2 页面
 
-| Tab | 内容 |
+| Tab / 面板 | 内容 |
 |---|---|
 | 调研工作台 | 主题、架构（mq/direct/single）、Worker 数、规划角度、实时时间线、指标、评测、报告 |
+| 引用溯源 | 每个 `[S#]` 的标题/URL/来源工具；refs/invalid/links 计数 |
+| 链路分析 | PLAN、A2A 类型/路由、工具分布、模型/tier、记忆压缩、Guard、Agent 贡献 |
 | 软件协作链 | 需求、Architect → Coder → Reviewer → Tuner、审查回环、PASS/FAIL、产物、图结构 |
+| 自进化实验 | v0 baseline → 诊断 → v1 candidate → A/B → PROMOTED/REJECTED、指标对比、changelog/lessons |
 
 截图：
 
 - [web-research.png](screenshots/web-research.png)
+- [web-analysis.png](screenshots/web-analysis.png)
 - [web-software.png](screenshots/web-software.png)
+- [web-evolution.png](screenshots/web-evolution.png)
 
 ### 9.3 事件映射
 
@@ -1079,7 +1229,11 @@ Browser EventSource → timeline / metrics / report
 | `node_started/finished` | 软件链节点 |
 | `evaluation_finished` | success/score/coverage/citation |
 | `run_finished` | 总耗时、来源数 |
-| `run_result` | 报告 / 软件链结果 |
+| `run_result` | 报告 / 软件链结果 / 自进化 A/B |
+| `evolution_baseline_*` | 基线 suite 开始/完成、指标 |
+| `evolution_diagnosed` | 诊断动作 |
+| `evolution_candidate_*` | 候选版本开始/完成、指标 |
+| `evolution_decided` | PROMOTED / REJECTED、score/cost |
 | `run_error` | 错误（402、超时、Key 缺失等） |
 
 ### 9.4 运行

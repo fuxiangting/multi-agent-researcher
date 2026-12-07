@@ -111,11 +111,33 @@ python run_web.py
 - 中间实时时间线：Plan、模型路由、A2A 消息、工具调用、记忆压缩、评测；
 - 右侧：tokens/成本/工具/A2A/来源/墙钟、四维评测、Markdown 报告、下载 .md、复制 JSON；
 - 「软件协作链」标签页：Architect → Coder → Reviewer → Tuner，展示审查回环、PASS/FAIL、产物与图结构；
+- 「自进化实验」标签页：v0 baseline → 诊断 → v1 candidate → A/B → PROMOTED/REJECTED，展示指标对比和策略变更；
+- 「引用溯源」面板：每个 `[S#]` 映射到标题/URL/来源工具，并显示 `refs/invalid/links`；
+- 「链路分析」面板：A2A 类型/路由、工具分布、模型/tier、记忆压缩、Guard 异常、Agent 贡献；
 - 运行模式可切「真实 API」，会使用 `config.yaml`/`.env` 的 Provider；402/超时会在时间线显示错误。
 
 ![调研工作台](docs/screenshots/web-research.png)
 
 ![软件协作链](docs/screenshots/web-software.png)
+
+![自进化 A/B](docs/screenshots/web-evolution.png)
+
+![链路分析](docs/screenshots/web-analysis.png)
+
+### 3.2 效果验证口径（面试可直接讲）
+
+**引用可溯源**：只把实际读过的页面/结构化 GitHub/arXiv 结果计为来源；Writer 强制 `[S#]`；`citation_check` 校验无效引用；评测 `citation_traceability` 单独一维；UI「引用溯源」把 `[S#]` 映射到 URL。
+
+**算法优化 → 整体能力提升**：优化对象是编排策略（Playbook），不是模型权重。用 `src/demo/fixtures.py` 的 3 条 fixture 主题做受控 A/B：
+
+| 版本 | workers | angles | require_citation | success | quality | coverage | citation |
+|---|---|---|---|---|---|---|---|
+| v0 baseline | 1 | 2 | false | 0.00 | 0.575 | 0.75 | 0.14 |
+| v1 candidate | 3 | 3 | true | 1.00 | 0.946 | 0.92 | 1.00 |
+
+决策：**PROMOTED**，score 0.259→0.976，cost x1.56。因果：angles 2→3 补齐第三类子问题；强制引用让 citation 0.14→1.00；3 workers 并行降低墙钟。
+
+**需要数据集吗？** 需要。3 条 fixture 是 smoke test，只能证明闭环和方向；生产需要 100+ 查询、人工标注 gold sources、dev/test 切分、多 seed、Hit@10/MRR/NDCG、LLM-Judge + 人工抽检、在线 A/B。详见 [docs/design.md](docs/design.md) 的 **4.12.1 / 4.12.2 / 4.12.3**。
 
 **实现方式**：`web/server.py` 为每次运行创建一个 `HarnessRuntime`，把 `EventBus` 的事件桥接到 SSE（`/api/runs/{id}/events`）；前端用 `EventSource` 消费并渲染。引擎代码没有为 UI 做任何特殊分支。
 
@@ -539,7 +561,7 @@ multi-agent-researcher/
 │   │   └── monitor.py          # 健康快照
 │   ├── evaluation/             # 五件套评测 / heuristic+LLM judge
 │   └── demo/                   # fixtures / mocks / scenarios
-├── tests/                      # 41 个确定性测试
+├── tests/                      # 45 个确定性测试
 ├── docs/
 │   ├── design.md               # 完整算法、调用时机与设计思路
 │   ├── function_reference.md   # 自动生成的全函数签名/docstring 索引
@@ -578,7 +600,7 @@ pytest
 - GitHub/arXiv 解析与离线域名过滤；
 - 离线研究链路与软件协作链端到端。
 
-当前结果：`44 passed`。
+当前结果：`45 passed`。
 
 ---
 

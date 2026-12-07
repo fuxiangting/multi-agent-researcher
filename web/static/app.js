@@ -80,9 +80,17 @@
         tab.classList.add("active");
         state.tab = tab.dataset.tab;
         const isResearch = state.tab === "research";
+        const isSoftware = state.tab === "software";
+        const isEvolution = state.tab === "evolution";
         $("#researchControls").classList.toggle("hidden", !isResearch);
-        $("#softwareControls").classList.toggle("hidden", isResearch);
-        $("#runBtn").textContent = isResearch ? "🚀 开始调研" : "🚀 运行协作链";
+        $("#softwareControls").classList.toggle("hidden", !isSoftware);
+        $("#evolutionControls").classList.toggle("hidden", !isEvolution);
+        $("#modeField").classList.toggle("hidden", isEvolution);
+        $("#runBtn").textContent = isResearch
+          ? "🚀 开始调研"
+          : isSoftware
+            ? "🚀 运行协作链"
+            : "🧬 运行自进化 A/B";
         resetUI();
       });
     });
@@ -112,14 +120,14 @@
   async function startRun() {
     if (state.running) return;
     const kind = state.tab;
-    const payload = { kind, mode: $("#mode").value };
+    const payload = { kind, mode: kind === "evolution" ? "offline" : $("#mode").value };
     if (kind === "research") {
       payload.topic = $("#topic").value.trim();
       payload.architecture = state.architecture;
       payload.workers = Number($("#workers").value);
       payload.plan_angles = Number($("#angles").value);
       if (!payload.topic) return flashNotice("请先输入调研主题");
-    } else {
+    } else if (kind === "software") {
       payload.requirement = $("#requirement").value.trim();
       if (!payload.requirement) return flashNotice("请先输入需求");
     }
@@ -163,7 +171,12 @@
   function setRunning(running, status) {
     state.running = running;
     $("#runBtn").disabled = running;
-    $("#runBtn").textContent = running ? "⏳ 运行中…" : (state.tab === "research" ? "🚀 开始调研" : "🚀 运行协作链");
+    const labels = {
+      research: "🚀 开始调研",
+      software: "🚀 运行协作链",
+      evolution: "🧬 运行自进化 A/B",
+    };
+    $("#runBtn").textContent = running ? "⏳ 运行中…" : (labels[state.tab] || "🚀 开始运行");
     const el = $("#runState");
     el.className = "run-state " + (running ? "running" : status || "idle");
     el.textContent = running ? "运行中" : (status === "done" ? "已完成" : status === "failed" ? "失败" : "空闲");
@@ -180,16 +193,30 @@
     resetMetrics();
     $("#timeline").innerHTML = "";
     $("#eventCount").textContent = "0 条事件";
+    $("#metrics").classList.remove("hidden");
     $("#evalPanel").classList.add("hidden");
     $("#reportPanel").classList.add("hidden");
+    $("#sourcesPanel").classList.add("hidden");
+    $("#chainStrip").classList.add("hidden");
     $("#softwarePanel").classList.add("hidden");
+    $("#analysisPanel").classList.add("hidden");
+    $("#evolutionPanel").classList.add("hidden");
     $("#evalBars").innerHTML = "";
     $("#evalDetail").textContent = "";
     $("#reportBody").innerHTML = "";
+    $("#sourceList").innerHTML = "";
+    $("#sourcesMeta").textContent = "";
+    $("#chainStrip").innerHTML = "";
     $("#swMeta").innerHTML = "";
     $("#swHistory").innerHTML = "";
     $("#swArtifacts").innerHTML = "";
     $("#swGraph").textContent = "";
+    $("#analysisBody").innerHTML = "";
+    $("#analysisMeta").textContent = "";
+    $("#evoCompare").innerHTML = "";
+    $("#evoActions").innerHTML = "";
+    $("#evoNotes").innerHTML = "";
+    $("#evoDecision").innerHTML = "";
   }
 
   function resetMetrics() {
@@ -231,10 +258,15 @@
 
     if (ev.type === "run_result") {
       state.result = data;
-      if (data.kind === "software" || data.verdict !== undefined) {
+      const resultKind = ev.kind || data.kind;
+      if (resultKind === "evolution") {
+        renderEvolutionResult(data);
+      } else if (resultKind === "software" || data.verdict !== undefined) {
         renderSoftwareResult(data);
+        fetchAnalysis(ev.run_id || state.runId);
       } else {
         renderResearchResult(data);
+        fetchAnalysis(ev.run_id || state.runId);
       }
       setRunning(false, "done");
     } else if (ev.type === "run_error") {
@@ -264,6 +296,12 @@
     timeline.scrollTop = timeline.scrollHeight;
     state.eventCount += 1;
     $("#eventCount").textContent = `${state.eventCount} 条事件`;
+  }
+
+  function summaryText(s) {
+    s = s || {};
+    return `success=${Number(s.success_rate || 0).toFixed(2)} · quality=${Number(s.quality || 0).toFixed(3)} · ` +
+      `coverage=${Number(s.coverage || 0).toFixed(2)} · citation=${Number(s.citation || 0).toFixed(2)}`;
   }
 
   function describe(ev) {
@@ -303,6 +341,12 @@
       graph_finished: { icon: "🏁", title: "图完成", cls: "green", detail: (x) => `${x.graph || ""} · ${x.nodes_visited || 0} nodes` },
       agent_finished: { icon: "🤖", title: "Agent 完成", cls: "green", detail: (x) => `${x.agent || ""} · ${x.steps || 0} steps · ${x.tokens || 0} tokens · ${x.tool_calls || 0} tools` },
       evaluation_finished: { icon: "📊", title: "评测完成", cls: "green", detail: (x) => `success=${x.success} · score=${x.score} · coverage=${x.coverage} · citation=${x.citation}` },
+      evolution_baseline_started: { icon: "🧪", title: "基线 suite 开始", cls: "blue", detail: (x) => `${(x.topics || []).length} 个主题 · v${(x.playbook || {}).version}` },
+      evolution_baseline_done: { icon: "📏", title: "基线评测完成", cls: "purple", detail: (x) => summaryText(x.summary) },
+      evolution_diagnosed: { icon: "🩺", title: "诊断完成", cls: "warn", detail: (x) => `${(x.actions || []).length} 个动作 · ` + (x.actions || []).map((a) => a.key).join(", ") },
+      evolution_candidate_started: { icon: "🧬", title: "候选版本开始", cls: "blue", detail: (x) => `v${(x.playbook || {}).version} · ${((x.playbook || {}).changelog || []).join("; ")}` },
+      evolution_candidate_done: { icon: "📏", title: "候选评测完成", cls: "green", detail: (x) => summaryText(x.summary) },
+      evolution_decided: { icon: "⚖️", title: "A/B 决策", cls: (x) => (x.promoted ? "green" : "danger"), detail: (x) => `${x.promoted ? "PROMOTED" : "REJECTED"} · ${x.reason || ""}` },
       run_finished: { icon: "🏁", title: "运行完成", cls: "green", detail: (x) => `elapsed=${Number(x.elapsed || 0).toFixed(2)}s · sources=${x.sources || 0}` },
       web_config: { icon: "⚙️", title: "运行配置", cls: "dim", detail: (x) => `${x.provider || ""} · ${x.model || ""} · embedding ${(x.embedding || {}).provider || ""}/${(x.embedding || {}).model || ""}` },
       run_result: { icon: "🎉", title: "结果已生成", cls: "green", detail: (x) => `${x.topic || x.requirement || ""}` },
@@ -340,9 +384,36 @@
     }
     const evalData = data.evaluation;
     if (evalData) renderEval(evalData);
+    renderSources(data);
     $("#reportPanel").classList.remove("hidden");
     $("#reportBody").innerHTML = mdToHtml(state.reportText || "（无报告）");
     updateMetrics();
+  }
+
+  function renderSources(data) {
+    const sources = data.sources || [];
+    const quality = (data.evaluation || {}).quality || {};
+    const details = quality.details || {};
+    const refs = details.references || [];
+    const invalid = details.invalid_references || [];
+    const links = details.source_links_in_text || 0;
+    $("#sourcesPanel").classList.remove("hidden");
+    $("#sourcesMeta").textContent =
+      `${sources.length} 个来源 · refs ${refs.length} · invalid ${invalid.length} · links ${links}`;
+    const items = sources.map((s) => `<div class="source-item">
+      <span class="source-id">[${escapeHtml(s.id || "")}]</span>
+      <div>
+        <div class="source-title">${escapeHtml(s.title || "")}</div>
+        <a class="source-url" href="${escapeHtml(s.url || "#")}" target="_blank" rel="noreferrer">${escapeHtml(s.url || "")}</a>
+        <div class="source-tool">${escapeHtml(s.agent || s.tool || "")}</div>
+      </div>
+    </div>`).join("");
+    const warnings = [];
+    if (invalid.length) warnings.push(`无效引用: ${invalid.join(", ")}`);
+    if ((data.citation_errors || []).length) warnings.push(`citation_errors: ${(data.citation_errors || []).join(", ")}`);
+    $("#sourceList").innerHTML =
+      (items || '<div class="plan-line">本次运行没有可溯源来源</div>') +
+      (warnings.length ? `<div class="source-warning">${escapeHtml(warnings.join(" · "))}</div>` : "");
   }
 
   function renderEval(e) {
@@ -372,6 +443,8 @@
   }
 
   function renderSoftwareResult(data) {
+    $("#sourcesPanel").classList.add("hidden");
+    $("#reportPanel").classList.add("hidden");
     $("#softwarePanel").classList.remove("hidden");
     const verdict = data.verdict || {};
     const pass = !!verdict.pass;
@@ -385,6 +458,190 @@
     $("#swArtifacts").innerHTML = (data.artifacts || [])
       .map((a) => `<span class="file">${escapeHtml(a)}</span>`).join("");
     $("#swGraph").textContent = data.graph || "";
+  }
+
+  /* ------------------------------------------------------------- analysis */
+  async function fetchAnalysis(runId) {
+    if (!runId) return;
+    try {
+      const res = await fetch(`/api/runs/${runId}/analysis`);
+      if (!res.ok) return;
+      renderAnalysis(await res.json());
+    } catch { /* analysis is best-effort */ }
+  }
+
+  function distRow(label, value, max, title) {
+    const pct = Math.max(2, Math.round((Number(value || 0) / Math.max(1, max)) * 100));
+    return `<div class="dist-row" title="${escapeHtml(title || "")}">
+      <span>${escapeHtml(label)}</span>
+      <div class="bar"><i style="width:${pct}%"></i></div>
+      <b>${value}</b>
+    </div>`;
+  }
+
+  function renderAnalysis(a) {
+    $("#analysisPanel").classList.remove("hidden");
+    const tools = a.tools || [];
+    const toolCalls = tools.reduce((sum, t) => sum + Number(t.calls || 0), 0);
+    const modelCalls = (a.models || []).reduce((sum, m) => sum + Number(m.calls || 0), 0);
+    const guardCount = Object.values(a.guards || {}).reduce((sum, v) => sum + Number(v || 0), 0);
+    const mem = a.memory || {};
+    $("#analysisMeta").textContent =
+      `events ${a.total_events || 0} · A2A ${(a.a2a || {}).total || 0} · tools ${toolCalls}`;
+    $("#chainStrip").classList.remove("hidden");
+    $("#chainStrip").innerHTML = `
+      <span class="kv">plan <b>${(a.plan || []).length}</b></span>
+      <span class="kv">A2A <b>${(a.a2a || {}).total || 0}</b></span>
+      <span class="kv">tools <b>${toolCalls}</b></span>
+      <span class="kv">LLM <b>${modelCalls}</b></span>
+      <span class="kv">memory <b>${mem.compactions || 0}</b></span>
+      <span class="kv">guards <b>${guardCount}</b></span>`;
+    const cards = [];
+
+    if ((a.plan || []).length) {
+      cards.push(`<div class="analysis-card"><h3>PLAN</h3>${
+        a.plan.map((q) => `<div class="plan-line"><b>${escapeHtml(q.id)}</b> [${escapeHtml(q.difficulty || "?")}] ${escapeHtml(q.model || "")} · ${escapeHtml(q.question || "")}</div>`).join("")
+      }</div>`);
+    }
+
+    const a2a = a.a2a || {};
+    const typeKv = Object.entries(a2a.by_type || {})
+      .map(([k, v]) => `<span class="kv">${escapeHtml(k)} <b>${v}</b></span>`).join("");
+    const routes = (a2a.routes || []).slice(0, 5);
+    const maxRoute = Math.max(1, ...routes.map((r) => Number(r.count || 0)));
+    cards.push(`<div class="analysis-card"><h3>A2A</h3>
+      <div class="analysis-kv">${typeKv || '<span class="kv">无</span>'}</div>
+      ${routes.map((r) => distRow(r.route, r.count, maxRoute)).join("")}
+    </div>`);
+
+    const maxTool = Math.max(1, ...tools.map((t) => Number(t.calls || 0)));
+    cards.push(`<div class="analysis-card"><h3>TOOLS</h3>${
+      tools.length
+        ? tools.map((t) => distRow(t.tool, t.calls, maxTool, `ok=${t.ok} failed=${t.failed} avg=${t.avg_latency}s`)).join("")
+        : '<div class="plan-line">无工具调用</div>'
+    }</div>`);
+
+    const models = a.models || [];
+    const maxModel = Math.max(1, ...models.map((m) => Number(m.calls || 0)));
+    cards.push(`<div class="analysis-card"><h3>MODELS</h3>${
+      models.length
+        ? models.map((m) => distRow(m.model, m.calls, maxModel, `tokens=${m.tokens} cost=$${Number(m.cost_usd || 0).toFixed(4)}`)).join("")
+        : '<div class="plan-line">无 LLM 调用</div>'
+    }</div>`);
+
+    if ((a.tiers || []).length) {
+      cards.push(`<div class="analysis-card"><h3>TIERS</h3><div class="analysis-kv">${
+        a.tiers.map((t) => `<span class="kv">${escapeHtml(t.tier)} <b>${t.calls}</b> · ${t.tokens} tok</span>`).join("")
+      }</div></div>`);
+    }
+
+    cards.push(`<div class="analysis-card"><h3>MEMORY</h3><div class="analysis-kv">
+      <span class="kv">compactions <b>${mem.compactions || 0}</b></span>
+      <span class="kv">removed <b>${mem.removed_messages || 0}</b></span>
+      <span class="kv">tokens saved <b>${mem.tokens_saved || 0}</b></span>
+      <span class="kv">long-term +<b>${mem.long_term_added || 0}</b></span>
+    </div></div>`);
+
+    const guards = a.guards || {};
+    const guardKv = Object.entries(guards)
+      .filter(([, v]) => v)
+      .map(([k, v]) => `<span class="kv">${escapeHtml(k)} <b>${v}</b></span>`).join("");
+    cards.push(`<div class="analysis-card"><h3>GUARDS</h3><div class="analysis-kv">${
+      guardKv || '<span class="kv">无异常</span>'
+    }</div></div>`);
+
+    const agents = a.agents || [];
+    const maxAgent = Math.max(1, ...agents.map((x) => Number(x.tokens || 0)));
+    cards.push(`<div class="analysis-card"><h3>AGENTS</h3>${
+      agents.length
+        ? agents.map((x) => distRow(x.agent, x.tokens, maxAgent, `runs=${x.runs} steps=${x.steps} tools=${x.tools}`)).join("")
+        : '<div class="plan-line">无 Agent 统计</div>'
+    }</div>`);
+
+    $("#analysisBody").innerHTML = cards.join("");
+  }
+
+  /* ------------------------------------------------------------ evolution */
+  function evoCard(role, item) {
+    const s = item.summary || {};
+    const p = item.playbook || {};
+    const label = role === "candidate" ? `v${p.version} candidate` : `v${p.version} baseline`;
+    return `<div class="evo-card ${role === "candidate" ? "candidate" : ""}">
+      <div class="evo-head"><b>${escapeHtml(label)}</b><span>${escapeHtml(role)}</span></div>
+      <div class="evo-score">${Number(s.quality || 0).toFixed(3)}</div>
+      <div class="evo-metrics">
+        <span class="kv">success <b>${Number(s.success_rate || 0).toFixed(2)}</b></span>
+        <span class="kv">coverage <b>${Number(s.coverage || 0).toFixed(2)}</b></span>
+        <span class="kv">citation <b>${Number(s.citation || 0).toFixed(2)}</b></span>
+        <span class="kv">tokens <b>${s.tokens || 0}</b></span>
+        <span class="kv">wall <b>${Number(s.wall_time || 0).toFixed(2)}s</b></span>
+      </div>
+    </div>`;
+  }
+
+  function evoBars(baseline, candidate) {
+    const rows = [
+      ["success", "success_rate"],
+      ["quality", "quality"],
+      ["coverage", "coverage"],
+      ["citation", "citation"],
+    ];
+    return `<div class="evo-card"><h3>BASELINE vs CANDIDATE</h3><div class="evo-bars">${
+      rows.map(([label, key]) => {
+        const bv = Number((baseline.summary || {})[key] || 0);
+        const cv = Number((candidate.summary || {})[key] || 0);
+        return `<div class="evo-bar-row">
+          <span>${label}</span>
+          <div class="evo-bar"><i style="width:${Math.round(bv * 100)}%"></i></div>
+          <div class="evo-bar candidate"><i style="width:${Math.round(cv * 100)}%"></i></div>
+        </div>`;
+      }).join("")
+    }<div class="plan-line">左：baseline · 右：candidate</div></div></div>`;
+  }
+
+  function renderEvolutionResult(data) {
+    $("#metrics").classList.add("hidden");
+    $("#evalPanel").classList.add("hidden");
+    $("#reportPanel").classList.add("hidden");
+    $("#sourcesPanel").classList.add("hidden");
+    $("#chainStrip").classList.add("hidden");
+    $("#softwarePanel").classList.add("hidden");
+    $("#analysisPanel").classList.add("hidden");
+    $("#evolutionPanel").classList.remove("hidden");
+
+    const decision = data.decision || {};
+    $("#evoDecision").innerHTML = `<span class="verdict ${decision.promoted ? "pass" : "fail"}">${
+      decision.promoted ? "PROMOTED" : "REJECTED"
+    }</span>`;
+
+    const baseline = data.baseline || {};
+    const candidate = data.candidate || {};
+    $("#evoCompare").innerHTML =
+      evoCard("baseline", baseline) + evoCard("candidate", candidate) + evoBars(baseline, candidate);
+
+    const actions = data.actions || [];
+    $("#evoActions").innerHTML = `<table><thead><tr>
+      <th>动作</th><th>旧 → 新</th><th>原因</th>
+    </tr></thead><tbody>${actions.map((a) => `
+      <tr>
+        <td>${escapeHtml(a.key)}</td>
+        <td><b>${escapeHtml(String((baseline.playbook || {})[a.key] ?? ""))} → ${escapeHtml(String(a.value))}</b></td>
+        <td>${escapeHtml(a.reason || "")}</td>
+      </tr>`).join("")}</tbody></table>`;
+
+    const changelog = (data.changelog || []).map((c) => `<div>• ${escapeHtml(c)}</div>`).join("");
+    const lessons = (data.lessons || []).map((l) => `<span class="lesson">${escapeHtml(l)}</span>`).join("");
+    $("#evoNotes").innerHTML = `
+      <div class="analysis-card"><h3>CHANGELOG</h3>${changelog || '<div class="plan-line">无</div>'}</div>
+      <div class="analysis-card"><h3>LESSONS</h3>${lessons || '<div class="plan-line">无</div>'}</div>
+      <div class="analysis-card"><h3>DECISION</h3>
+        <div class="analysis-kv">
+          <span class="kv">reason <b>${escapeHtml(decision.reason || "")}</b></span>
+          <span class="kv">cost ratio <b>${Number(decision.cost_ratio || 0).toFixed(2)}</b></span>
+          <span class="kv">active <b>v${data.active_version || 0}</b></span>
+        </div>
+        <div class="path">${escapeHtml(data.persisted || "")}</div>
+      </div>`;
   }
 
   function mdToHtml(md) {

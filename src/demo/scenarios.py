@@ -529,18 +529,52 @@ async def _run_suite(base: Settings, playbook: Playbook, topics: List[str], tag:
     return results, reports
 
 
-def _suite_line(name: str, reports: List[EvaluationReport]) -> str:
-    """Format a one-line evaluation summary."""
+def _summary_line(name: str, summary: Dict[str, Any]) -> str:
+    """Format one suite summary for CLI/demo output."""
     return (
-        f"{name}: success={Evaluator.success_rate(reports):.2f}, "
-        f"quality={_avg(reports, 'quality'):.3f}, coverage={sum(r.quality.get('coverage',0) for r in reports)/max(1,len(reports)):.2f}, "
-        f"citation={_avg(reports, 'citation'):.2f}, tokens={_avg(reports, 'tokens'):.0f}, "
-        f"wall={_avg(reports, 'wall'):.2f}s"
+        f"{name}: success={summary['success_rate']:.2f}, "
+        f"quality={summary['quality']:.3f}, coverage={summary['coverage']:.2f}, "
+        f"citation={summary['citation']:.2f}, tokens={summary['tokens']}, "
+        f"wall={summary['wall_time']:.2f}s"
     )
 
 
-async def run_evolution_demo(base: Settings) -> ScenarioResult:
-    """Run evolution demo."""
+def _summary(reports: List[EvaluationReport]) -> Dict[str, Any]:
+    """Aggregate one suite of evaluation reports for the UI."""
+    n = max(1, len(reports))
+    return {
+        "success_rate": round(Evaluator.success_rate(reports), 3),
+        "quality": round(_avg(reports, "quality"), 3),
+        "coverage": round(sum(r.quality.get("coverage", 0) for r in reports) / n, 3),
+        "citation": round(_avg(reports, "citation"), 3),
+        "tokens": round(_avg(reports, "tokens")),
+        "cost_usd": round(sum(r.efficiency.get("cost_usd", 0) for r in reports) / n, 6),
+        "wall_time": round(_avg(reports, "wall"), 3),
+    }
+
+
+def _topic_rows(reports: List[EvaluationReport]) -> List[Dict[str, Any]]:
+    """Per-topic rows for the evolution panel."""
+    return [
+        {
+            "topic": r.topic,
+            "success": r.success,
+            "score": round(r.quality.get("score", 0), 3),
+            "coverage": round(r.quality.get("coverage", 0), 3),
+            "citation": round(r.quality.get("citation_traceability", 0), 3),
+            "tokens": r.efficiency.get("tokens", 0),
+            "wall_time": r.efficiency.get("wall_time", 0),
+        }
+        for r in reports
+    ]
+
+
+async def run_evolution_experiment(base: Settings, progress=None) -> Dict[str, Any]:
+    """Run baseline -> diagnose -> candidate -> A/B -> promote/reject.
+
+    ``progress`` is an optional sync callback ``(phase, payload)`` used by the
+    web dashboard to stream phase events.
+    """
     topics = fixtures.demo_topics()
     store = PlaybookStore(str(Path(base.harness.output_dir) / "08_evolution" / "playbook.json"))
     engine = SelfEvolutionEngine(store)
@@ -556,10 +590,34 @@ async def run_evolution_demo(base: Settings) -> ScenarioResult:
         changelog=["initial baseline: 1 worker, 2 angles, no citation requirement"],
     )
 
+    def emit(phase: str, payload: Dict[str, Any]) -> None:
+        if progress:
+            progress(phase, payload)
+
+    emit("baseline_started", {"playbook": current.to_dict(), "topics": topics})
     _, current_reports = await _run_suite(base, current, topics, "baseline")
+    emit("baseline_done", {
+        "playbook": current.to_dict(),
+        "summary": _summary(current_reports),
+        "topics": _topic_rows(current_reports),
+    })
+
     actions = engine.diagnose([r.to_dict() for r in current_reports])
+    action_rows = [
+        {"key": a.key, "value": a.value, "reason": a.reason, "lesson": a.lesson}
+        for a in actions
+    ]
+    emit("diagnosed", {"actions": action_rows})
+
     candidate = engine.propose(current, actions)
+    emit("candidate_started", {"playbook": candidate.to_dict()})
     _, candidate_reports = await _run_suite(base, candidate, topics, "candidate")
+    emit("candidate_done", {
+        "playbook": candidate.to_dict(),
+        "summary": _summary(candidate_reports),
+        "topics": _topic_rows(candidate_reports),
+    })
+
     decision = engine.decide(
         [r.to_dict() for r in current_reports],
         [r.to_dict() for r in candidate_reports],
@@ -571,26 +629,58 @@ async def run_evolution_demo(base: Settings) -> ScenarioResult:
     else:
         engine.reject(current, candidate, decision["reason"])
         active = current
+    emit("decided", decision)
 
-    lines = [
-        _suite_line(f"v{current.version} baseline", current_reports),
-        "",
-        "diagnosis:",
-        *[f"  - {a.key}: {getattr(current, a.key)} -> {a.value} ({a.reason})" for a in actions],
-        "",
-        "candidate changelog:",
-        *[f"  - {c}" for c in candidate.changelog],
-        f"candidate lessons: {candidate.lessons}",
-        "",
-        _suite_line(f"v{candidate.version} candidate", candidate_reports),
-        "",
-        f"decision: {'PROMOTED' if decision['promoted'] else 'REJECTED'} ({decision['reason']})",
-        f"active playbook: v{active.version}",
-        f"persisted: {store.path}",
-    ]
     passed = (
         decision["promoted"]
         and Evaluator.success_rate(candidate_reports) > Evaluator.success_rate(current_reports)
         and _avg(candidate_reports, "quality") > _avg(current_reports, "quality")
     )
-    return ScenarioResult("自进化：评测 → 诊断 → 提案 → A/B → 晋级/回滚", passed, lines)
+    return {
+        "passed": passed,
+        "topics": topics,
+        "baseline": {
+            "playbook": current.to_dict(),
+            "summary": _summary(current_reports),
+            "topics": _topic_rows(current_reports),
+        },
+        "candidate": {
+            "playbook": candidate.to_dict(),
+            "summary": _summary(candidate_reports),
+            "topics": _topic_rows(candidate_reports),
+        },
+        "actions": action_rows,
+        "changelog": candidate.changelog,
+        "lessons": candidate.lessons,
+        "decision": decision,
+        "active_version": active.version,
+        "persisted": str(store.path),
+    }
+
+
+async def run_evolution_demo(base: Settings) -> ScenarioResult:
+    """Run evolution demo."""
+    data = await run_evolution_experiment(base)
+    current = data["baseline"]
+    candidate = data["candidate"]
+    decision = data["decision"]
+    lines = [
+        _summary_line(f"v{current['playbook']['version']} baseline", current["summary"]),
+        "",
+        "diagnosis:",
+        *[
+            f"  - {a['key']}: {current['playbook'].get(a['key'])} -> {a['value']} ({a['reason']})"
+            for a in data["actions"]
+        ],
+        "",
+        "candidate changelog:",
+        *[f"  - {c}" for c in data["changelog"]],
+        f"candidate lessons: {data['lessons']}",
+        "",
+        _summary_line(f"v{candidate['playbook']['version']} candidate", candidate["summary"]),
+        "",
+        f"decision: {'PROMOTED' if decision['promoted'] else 'REJECTED'} ({decision['reason']})",
+        f"active playbook: v{data['active_version']}",
+        f"persisted: {data['persisted']}",
+    ]
+    return ScenarioResult("自进化：评测 → 诊断 → 提案 → A/B → 晋级/回滚", data["passed"], lines)
