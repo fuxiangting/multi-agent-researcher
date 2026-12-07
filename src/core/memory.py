@@ -105,10 +105,26 @@ class OpenAIEmbedding(Embedder):
 def build_embedder(settings) -> Embedder:
     if settings.offline or settings.embedding.provider == "local":
         return LocalHashEmbedding(settings.memory.embedding_dim)
+    if settings.embedding.provider == "auto" and settings.llm.provider in ("deepseek", "zhipu"):
+        # These providers do not expose an OpenAI-compatible embedding API.
+        return LocalHashEmbedding(settings.memory.embedding_dim)
+
+    api_key = settings.embedding.api_key
+    base_url = settings.embedding.base_url
+    # Only reuse the LLM key when the embedding endpoint is the same provider.
+    # Mixing (e.g. Zhipu key + SiliconFlow URL) would produce a confusing 401.
+    same_provider = not base_url or base_url.rstrip("/") == settings.llm.base_url.rstrip("/")
+    if not api_key:
+        if not same_provider:
+            raise RuntimeError(
+                "embedding.base_url is set but EMBEDDING_API_KEY is missing. "
+                "Set EMBEDDING_API_KEY in .env, or use embedding.provider: local."
+            )
+        api_key = settings.llm.api_key
     return OpenAIEmbedding(
         settings,
-        api_key=settings.embedding.api_key or settings.llm.api_key,
-        base_url=settings.embedding.base_url or settings.llm.base_url,
+        api_key=api_key,
+        base_url=base_url or settings.llm.base_url,
         model=settings.embedding.model,
     )
 

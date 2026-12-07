@@ -298,14 +298,22 @@ def load_settings(
         settings.llm.base_url = settings.llm.base_url or _env(
             "DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"
         )
-        settings.llm.model = _env("DEEPSEEK_MODEL", settings.llm.model)
+        settings.llm.model = _env("DEEPSEEK_MODEL", "") or settings.llm.model
+    elif provider in ("openai", ""):
+        settings.llm.api_key = _env("OPENAI_API_KEY", "") or settings.llm.api_key
+        settings.llm.base_url = _env("OPENAI_BASE_URL", "") or settings.llm.base_url
+        settings.llm.model = _env("OPENAI_MODEL", "") or settings.llm.model
     else:
-        settings.llm.api_key = _env("OPENAI_API_KEY", settings.llm.api_key)
-        settings.llm.base_url = _env("OPENAI_BASE_URL", settings.llm.base_url)
-        settings.llm.model = _env("OPENAI_MODEL", settings.llm.model)
-    settings.embedding.base_url = _env("EMBEDDING_BASE_URL", settings.embedding.base_url)
-    settings.embedding.api_key = _env("EMBEDDING_API_KEY", settings.embedding.api_key)
-    settings.search.tavily_api_key = _env("TAVILY_API_KEY", settings.search.tavily_api_key)
+        # Any other OpenAI-compatible provider: ZHIPU_API_KEY,
+        # SILICONFLOW_API_KEY, OPENROUTER_API_KEY, GEMINI_API_KEY, ...
+        prefix = provider.upper().replace("-", "_")
+        settings.llm.api_key = settings.llm.api_key or _env(f"{prefix}_API_KEY", "")
+        settings.llm.base_url = settings.llm.base_url or _env(f"{prefix}_BASE_URL", "")
+        settings.llm.model = _env(f"{prefix}_MODEL", "") or settings.llm.model
+    # Empty env values from .env templates must not clobber YAML values.
+    settings.embedding.base_url = _env("EMBEDDING_BASE_URL", "") or settings.embedding.base_url
+    settings.embedding.api_key = _env("EMBEDDING_API_KEY", "") or settings.embedding.api_key
+    settings.search.tavily_api_key = _env("TAVILY_API_KEY", "") or settings.search.tavily_api_key
 
     for key, value in (overrides or {}).items():
         if key == "mode":

@@ -1,0 +1,80 @@
+# =============================================================================
+# Free profile: Zhipu GLM-4-Flash (chat) + SiliconFlow BGE-M3 (embeddings)
+#
+# .env:
+#   ZHIPU_API_KEY=...          # https://open.bigmodel.cn/  (free, no card)
+#   EMBEDDING_API_KEY=...      # https://cloud.siliconflow.cn/ (BGE-M3; free,
+#                              #  requires real-name verification on the .cn site)
+#   TAVILY_API_KEY=...         # optional live web search
+#
+# Run:
+#   python -m src.main "RAG 技术最新进展" --config config.free.yaml
+#
+# Free tiers are rate-limited and change frequently; verify current limits.
+# For production/hard tasks, keep DeepSeek as the hard-tier fallback.
+# =============================================================================
+mode: auto
+
+llm:
+  provider: "zhipu"
+  # Mainland China: https://open.bigmodel.cn/api/paas/v4
+  # International:  https://api.z.ai/api/paas/v4 (use ZAI_API_KEY)
+  base_url: "https://open.bigmodel.cn/api/paas/v4"
+  api_key: "${ZHIPU_API_KEY}"
+  model: "glm-4-flash"
+  planner_model: "glm-4.5-flash"
+  worker_model: "glm-4-flash"
+  easy_model: "glm-4-flash"
+  medium_model: "glm-4-flash"
+  hard_model: "glm-4.5-flash"
+  tool_model: "glm-4-flash"
+  difficulty_routing: true
+  easy_threshold: 0.30
+  hard_threshold: 0.60
+  temperature: 0.2
+  max_tokens: 4096
+  timeout: 120
+  max_retries: 1
+  prompt_price: 0.0
+  completion_price: 0.0
+  tiers:
+    easy:
+      provider: "zhipu"
+      base_url: "https://open.bigmodel.cn/api/paas/v4"
+      api_key: "${ZHIPU_API_KEY}"
+      model: "glm-4-flash"
+    medium:
+      provider: "zhipu"
+      base_url: "https://open.bigmodel.cn/api/paas/v4"
+      api_key: "${ZHIPU_API_KEY}"
+      model: "glm-4-flash"
+    hard:
+      provider: "zhipu"
+      base_url: "https://open.bigmodel.cn/api/paas/v4"
+      api_key: "${ZHIPU_API_KEY}"
+      model: "glm-4.5-flash"
+      # if the reasoning model rejects function calling, tools use flash
+      tool_model: "glm-4-flash"
+
+embedding:
+  # SiliconFlow exposes an OpenAI-compatible /v1/embeddings endpoint.
+  # BAAI/bge-m3 is free on the .cn platform (1024 dims, strong Chinese recall).
+  provider: "openai"
+  base_url: "https://api.siliconflow.cn/v1"
+  api_key: "${EMBEDDING_API_KEY}"
+  model: "BAAI/bge-m3"
+  dim: 1024
+
+# If you do not want an embedding key, replace the block above with:
+# embedding:
+#   provider: local
+#   dim: 256
+
+search:
+  provider: auto          # Tavily when TAVILY_API_KEY is set
+  max_results: 5
+  tavily_api_key: "${TAVILY_API_KEY}"
+  cache_size: 256
+  cache_ttl: 900
+  request_timeout: 25
+  retries: 2

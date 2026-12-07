@@ -68,7 +68,9 @@ python run_demo.py
 
 # 2b. 真实模式：把 Key 贴到项目根目录的 .env（该文件已被 gitignore）
 #     cp .env.example .env
-#     然后填写 OPENAI_API_KEY / TAVILY_API_KEY
+#     默认 DeepSeek：DEEPSEEK_API_KEY / TAVILY_API_KEY
+#     免费方案：   ZHIPU_API_KEY / EMBEDDING_API_KEY
+#     然后：python -m src.main "..." --config config.free.yaml
 
 # 3. 只跑某个场景
 python run_demo.py --scenario research
@@ -366,8 +368,59 @@ python -m src.main "RAG 技术最新进展" --playbook output/.../playbook.json
 > - 现有 Key 实际是有效的 **DeepSeek** Key（`/v1/models` 返回 200），可用模型为 `deepseek-flash` 与 `deepseek-v4-pro`，两者都支持 function calling。
 > - `--check-llm` 四个层级全部通过：default/easy/medium = `deepseek-flash`，hard = `deepseek-v4-pro`。
 > - 真实 Searcher 用 `deepseek-flash` + `github_search` + `arxiv_search` + `browser_open` 跑通，5 步约 14k tokens，输出 6 条带 URL 的结论。
-> - Tavily、GitHub、arXiv 均可用；OpenAI 端点在该网络下连接超时，原有 `OPENAI_API_KEY` 直接打 OpenAI 会 401，因此默认走 DeepSeek。
-> - Tavily 需要把 Key 填到 `.env` 的 `TAVILY_API_KEY`；不填时 `search` 会退回 DuckDuckGo，而该网络下 DDG 会超时。
+> - Tavily、GitHub、arXiv 均可用（网络偶发 ConnectError，`--check-sources` 已带 3 次重试）；OpenAI 端点在该网络下连接超时，原有 `OPENAI_API_KEY` 直接打 OpenAI 会 401，因此默认走 DeepSeek。
+> - 真实 Key 已从 `.env.example` 迁移到 `.env`（gitignored）；不要再把 Key 写进 `.env.example`。
+
+### 7.1 免费方案：智谱 GLM-4-Flash + 硅基流动 BGE-M3
+
+如果不想用付费模型，项目提供了 [config.free.yaml](config.free.yaml)：
+
+```bash
+# .env
+ZHIPU_API_KEY=你的智谱Key
+EMBEDDING_API_KEY=你的硅基流动Key
+TAVILY_API_KEY=你的TavilyKey   # 可选
+
+python -m src.main "RAG 技术最新进展" --config config.free.yaml
+```
+
+| 用途 | 服务 | 模型 | Key 获取 | 说明 |
+|---|---|---|---|---|
+| Chat easy/medium | 智谱开放平台 | `glm-4-flash` | https://open.bigmodel.cn/ | 免费、OpenAI 兼容、国内可直连；高峰可能 429 |
+| Chat hard | 智谱开放平台 | `glm-4.5-flash` | 同上 | 推理型；`tool_model` 仍用 `glm-4-flash` |
+| Embedding | 硅基流动 SiliconFlow | `BAAI/bge-m3` | https://cloud.siliconflow.cn/ | 免费、1024 维、中文召回好；免费额度需实名认证 |
+| 兜底 | DeepSeek | `deepseek-flash` / `deepseek-v4-pro` | 已有 Key | 便宜稳定，适合 hard/生产 |
+| 本地 | 无 | 哈希向量 | 不需要 Key | `embedding.provider: local`，质量仅供演示 |
+
+**`EMBEDDING_API_KEY` 怎么拿**：
+
+1. 打开 https://cloud.siliconflow.cn/ ，手机号注册/登录；
+2. 完成实名认证（免费模型需要）；
+3. 进入「API 密钥」创建一个 Key；
+4. 填到 `.env`：`EMBEDDING_API_KEY=sk-...`；
+5. 配置已在 [config.free.yaml](config.free.yaml) 中：
+   ```yaml
+   embedding:
+     provider: openai
+     base_url: "https://api.siliconflow.cn/v1"
+     api_key: "${EMBEDDING_API_KEY}"
+     model: "BAAI/bge-m3"
+     dim: 1024
+   ```
+
+> 注意：硅基流动免费模型只在 `.cn` 站点；国内站 Key 配国际站 `.com` 地址会 401。没有 embedding Key 时，把 `embedding.provider` 改成 `local` 即可，不需要任何 Key。
+
+其他可选的免费/试用 Provider（按可达性自行选择）：
+
+| Provider | 免费模型 | OpenAI 兼容 base_url | 备注 |
+|---|---|---|---|
+| Google Gemini | Gemini Flash 系列 | `https://generativelanguage.googleapis.com/v1beta/openai/` | 免费额度 + embedding；部分地区/网络不可用，免费层数据可能用于训练 |
+| Groq | Llama 3.3 70B / GPT-OSS-120B | `https://api.groq.com/openai/v1` | 速度极快；手机验证、RPM/RPD 限制 |
+| OpenRouter | 多个 `:free` 模型 | `https://openrouter.ai/api/v1` | 一个 Key 多模型；免费额度约 50 RPD |
+| Cerebras | Qwen3 / GPT-OSS | `https://api.cerebras.ai/v1` | 速度快；现在多为试用额度 |
+| Jina AI | `jina-embeddings-v3` | `https://api.jina.ai/v1` | Embedding 免费额度，适合替代 BGE-M3 |
+
+免费层通常有速率/每日限额，且可能使用数据改进服务；生产/隐私场景建议用 DeepSeek 或自建。所有 URL/限额以各平台当前文档为准。
 
 ---
 
@@ -404,7 +457,8 @@ multi-agent-researcher/
 ├── docs/
 │   ├── architecture.md         # 架构设计
 │   └── interview.md            # 面试讲解与追问
-├── config.yaml
+├── config.yaml                 # 默认 DeepSeek 配置
+├── config.free.yaml            # 免费方案：智谱 GLM + 硅基流动 BGE-M3
 ├── environment.yml
 ├── requirements.txt
 └── README.md
@@ -443,7 +497,8 @@ pytest
 - **离线模式是演示/测试夹具**，不是真实模型能力；所有真实路径都保留，但需要 API Key 和网络。
 - **OpenAI 端点在本机不可用**：原有 `OPENAI_API_KEY` 返回 401，且 `api.openai.com` 连接超时；DeepSeek 端点可达，所以默认切到 DeepSeek。换网络或换 Key 后可在 `config.yaml` 切回 `provider: openai`。
 - 本账号可用的 DeepSeek 模型是 `deepseek-flash` 与 `deepseek-v4-pro`（实测两者都支持 function calling）；`tool_model` 仍保留为显式控制项，便于换 Provider 时隔离“工具兼容性”。
-- **DeepSeek 不提供 embedding**，默认 `embedding.provider: local`；需要更好语义召回时配置 OpenAI 兼容 embedding 端点。
+- **DeepSeek 不提供 embedding**，默认 `embedding.provider: local`；需要更好语义召回时配置 OpenAI 兼容 embedding 端点（硅基流动 BGE-M3 是最省事的免费选项）。
+- **免费层有限制**：智谱 GLM-4-Flash/4.5-Flash 在高峰可能 429；硅基流动免费 BGE-M3 需实名认证；Gemini 免费层在部分地区不可用且可能用数据改进服务；OpenRouter 免费额度约 50 RPD。免费模型适合演示/低并发，不适合直接承载生产流量。
 - 当前环境的 DuckDuckGo 直连会超时（网络策略导致），所以真实搜索建议使用 Tavily Key；GitHub/arXiv API 与 Playwright 浏览器自动化已在本机实测通过。
 - **SQLite 演示库**是业务系统的替身，用于证明只读权限与参数化查询边界，不代表企业数据规模。
 - **自进化只改策略，不改代码**；A/B 使用小型 fixture 套件，生产上需要更大评测集和在线反馈。

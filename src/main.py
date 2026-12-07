@@ -71,12 +71,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--list-runs", action="store_true", help="list persisted runs")
     parser.add_argument("--demo", action="store_true", help="point to run_demo.py")
     parser.add_argument("--output", default="", help="override output directory")
+    parser.add_argument(
+        "--config",
+        default="",
+        help="path to a config YAML (e.g. config.free.yaml for the free profile)",
+    )
     return parser
 
 
 async def run(args: argparse.Namespace) -> int:
     mode = "real" if args.real else ("offline" if args.offline else "auto")
-    settings = load_settings(overrides={"mode": mode})
+    settings = load_settings(path=args.config or None, overrides={"mode": mode})
     if args.output:
         settings.harness.output_dir = args.output
         settings.harness.checkpoint_dir = str(Path(args.output) / "checkpoints")
@@ -174,10 +179,21 @@ async def check_sources(settings) -> int:
     failures = 0
     search = make_search_tool(settings)
 
+    async def retry_call(fn, *args, attempts: int = 3, **kwargs):
+        last = None
+        for attempt in range(attempts):
+            try:
+                return await fn(*args, **kwargs)
+            except Exception as exc:  # noqa: BLE001
+                last = exc
+                if attempt < attempts - 1:
+                    await asyncio.sleep(0.6 * (attempt + 1))
+        raise last  # type: ignore[misc]
+
     async def run_search(label: str, query: str, domains=None):
         nonlocal failures
         try:
-            result = await search(query, 3, include_domains=domains)
+            result = await retry_call(search, query, 3, include_domains=domains)
             results = result.get("results", [])
             print(f"\n[{label}] provider={result.get('provider')} results={len(results)}")
             for item in results[:3]:
@@ -198,7 +214,7 @@ async def check_sources(settings) -> int:
 
     try:
         github = make_github_search_tool(settings)
-        result = await github("multi-agent framework", 3)
+        result = await retry_call(github, "multi-agent framework", 3)
         print(f"\n[github api] results={len(result.get('results', []))}")
         for item in result.get("results", [])[:3]:
             print(f"  - {item.get('title')} | stars={item.get('stars')} | {item.get('url')}")
@@ -208,7 +224,7 @@ async def check_sources(settings) -> int:
 
     try:
         arxiv = make_arxiv_search_tool(settings)
-        result = await arxiv("retrieval augmented generation", 3)
+        result = await retry_call(arxiv, "retrieval augmented generation", 3)
         print(f"\n[arxiv api] results={len(result.get('results', []))}")
         for item in result.get("results", [])[:3]:
             print(f"  - {item.get('title', '')[:90]}")

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
-from src.config import _load_dotenv
+from src.config import PROJECT_ROOT, _load_dotenv, load_settings
 
 
 def test_dotenv_loader(tmp_path, monkeypatch):
@@ -28,3 +29,16 @@ def test_dotenv_does_not_override_shell_env(tmp_path, monkeypatch):
     path.write_text("MA_TEST_KEY=from-file\n", encoding="utf-8")
     _load_dotenv(path)
     assert os.environ["MA_TEST_KEY"] == "from-shell"
+
+
+def test_free_profile_parses():
+    profile = PROJECT_ROOT / "config.free.yaml"
+    if not profile.exists():
+        return
+    settings = load_settings(path=str(profile))
+    assert settings.llm.provider == "zhipu"
+    assert settings.llm.easy_model == "glm-4-flash"
+    assert settings.llm.hard_model == "glm-4.5-flash"
+    assert settings.llm.tiers["hard"].tool_model == "glm-4-flash"
+    assert settings.embedding.model == "BAAI/bge-m3"
+    assert settings.embedding.base_url.startswith("https://api.siliconflow.cn")
