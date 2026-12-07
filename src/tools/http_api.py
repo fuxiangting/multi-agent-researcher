@@ -16,11 +16,13 @@ from ..core.tools import tool
 
 
 def _allowlist() -> List[str]:
+    """Return the HTTP host allowlist from the environment."""
     raw = os.environ.get("HTTP_ALLOWLIST", "api.github.com,httpbin.org")
     return [h.strip().lower() for h in raw.split(",") if h.strip()]
 
 
 def make_http_tool() -> Callable:
+    """Create http tool."""
     @tool(
         name="http_request",
         description="调用白名单内的外部 HTTP API（GET/POST）。",
@@ -34,6 +36,7 @@ def make_http_tool() -> Callable:
         body: str = "",
         timeout: float = 20.0,
     ) -> Dict[str, Any]:
+        """Call an allowlisted external HTTP API."""
         import urllib.parse
 
         parsed = urllib.parse.urlparse(url)

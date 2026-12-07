@@ -10,6 +10,7 @@ _CONFIGURED: Dict[str, logging.Logger] = {}
 
 
 def get_logger(name: str = "harness", level: str = "INFO") -> logging.Logger:
+    """Return logger."""
     if name in _CONFIGURED:
         return _CONFIGURED[name]
     logger = logging.getLogger(name)
@@ -26,5 +27,6 @@ def get_logger(name: str = "harness", level: str = "INFO") -> logging.Logger:
 
 
 def quiet() -> None:
+    """Quiet."""
     for logger in _CONFIGURED.values():
         logger.setLevel(logging.WARNING)

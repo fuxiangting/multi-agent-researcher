@@ -18,8 +18,10 @@ from src.tools.sqlite_db import _query, make_sqlite_tools
 
 
 def test_schema_resolves_future_annotations():
+    """Test schema resolves future annotations."""
     @tool(name="demo")
     async def demo(query: str, limit: int = 3, ratio: float = 0.5, flag: bool = False) -> str:
+        """Demo."""
         return "ok"
 
     schema = build_schema(demo)
@@ -30,6 +32,7 @@ def test_schema_resolves_future_annotations():
 
 
 def test_validate_arguments():
+    """Test validate arguments."""
     schema = {
         "type": "object",
         "properties": {
@@ -52,12 +55,15 @@ def test_validate_arguments():
 
 
 def test_permissions_and_dangerous_tools(tmp_path):
+    """Test permissions and dangerous tools."""
     @tool(name="safe")
     async def safe() -> str:
+        """Safe."""
         return "ok"
 
     @tool(name="danger", dangerous=True)
     async def danger() -> str:
+        """Danger."""
         return "boom"
 
     registry = ToolRegistry(
@@ -73,10 +79,12 @@ def test_permissions_and_dangerous_tools(tmp_path):
 
 
 def test_searcher_worker_inherits_permissions():
+    """Test searcher worker inherits permissions."""
     registry = ToolRegistry({"searcher": ["search"]})
 
     @tool(name="search")
     async def search(query: str) -> str:
+        """Search."""
         return "ok"
 
     registry.register_decorated(search)
@@ -84,6 +92,7 @@ def test_searcher_worker_inherits_permissions():
 
 
 async def test_rate_limiter():
+    """Test rate limiter."""
     limiter = RateLimiter(1, 60)
     await limiter.acquire("a")
     with pytest.raises(RateLimitExceeded):
@@ -91,6 +100,7 @@ async def test_rate_limiter():
 
 
 def test_code_exec_blocks_unsafe_imports():
+    """Test code exec blocks unsafe imports."""
     with pytest.raises(CodeValidationError):
         validate_code("import os\nos.system('echo hi')")
     with pytest.raises(CodeValidationError):
@@ -99,12 +109,14 @@ def test_code_exec_blocks_unsafe_imports():
 
 
 def test_code_exec_runs_in_subprocess(tmp_path):
+    """Test code exec runs in subprocess."""
     result = _run_code("print(1 + 1)", timeout=5, max_chars=200, cwd=str(tmp_path))
     assert result["success"] is True
     assert "2" in result["stdout"]
 
 
 def test_sqlite_is_read_only(tmp_path, settings):
+    """Test sqlite is read only."""
     make_sqlite_tools(settings)
     db = str(tmp_path / "output" / "demo.db")
     ok = _query(db, "SELECT device, cpu FROM incidents WHERE cpu > 90", 10)
@@ -116,6 +128,7 @@ def test_sqlite_is_read_only(tmp_path, settings):
 
 
 def test_workspace_rejects_traversal_and_unsafe_python(tmp_path):
+    """Test workspace rejects traversal and unsafe python."""
     workspace = Workspace(str(tmp_path / "ws"))
     with pytest.raises(PermissionError):
         workspace.write("../escape.txt", "x")

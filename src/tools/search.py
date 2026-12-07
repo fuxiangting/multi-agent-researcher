@@ -17,7 +17,9 @@ logger = get_logger("SearchTool")
 
 
 class SearchCache:
+    """LRU + TTL cache for search responses."""
     def __init__(self, max_size: int = 256, ttl: float = 900.0):
+        """Initialize SearchCache."""
         self.max_size = max_size
         self.ttl = ttl
         self._data: "OrderedDict[str, Tuple[float, Any]]" = OrderedDict()
@@ -26,6 +28,7 @@ class SearchCache:
         self.misses = 0
 
     async def get(self, key: str) -> Optional[Any]:
+        """Return a cached response if present and unexpired."""
         async with self._lock:
             item = self._data.get(key)
             if not item:
@@ -41,6 +44,7 @@ class SearchCache:
             return value
 
     async def set(self, key: str, value: Any) -> None:
+        """Store a response and evict the least-recently-used entry."""
         async with self._lock:
             self._data[key] = (time.time(), value)
             self._data.move_to_end(key)
@@ -48,6 +52,7 @@ class SearchCache:
                 self._data.popitem(last=False)
 
     def stats(self) -> Dict[str, Any]:
+        """Stats."""
         total = self.hits + self.misses
         return {
             "hits": self.hits,
@@ -64,6 +69,7 @@ async def _tavily(
     timeout: float,
     include_domains: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
+    """Search via the Tavily HTTP API."""
     payload: Dict[str, Any] = {
         "api_key": api_key,
         "query": query,
@@ -89,9 +95,11 @@ async def _duckduckgo(
     max_results: int,
     include_domains: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
+    """Search via the DuckDuckGo (ddgs) client."""
     def run() -> List[Dict[str, Any]]:
         # The package was renamed to ``ddgs``; keep the old import as a fallback
         # for environments that still have duckduckgo-search installed.
+        """Run the main workflow."""
         try:
             from ddgs import DDGS  # type: ignore
         except ImportError:  # pragma: no cover
@@ -118,6 +126,7 @@ async def _duckduckgo(
 
 
 def make_search_tool(settings: Settings, cache: Optional[SearchCache] = None) -> Callable:
+    """Create search tool."""
     cache = cache or SearchCache(settings.search.cache_size, settings.search.cache_ttl)
 
     @tool(
@@ -135,6 +144,7 @@ def make_search_tool(settings: Settings, cache: Optional[SearchCache] = None) ->
         max_results: int = 4,
         include_domains: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
+        """Search the configured provider and return normalized results."""
         max_results = max(1, min(8, int(max_results)))
         if settings.search.max_results:
             max_results = max(1, min(max_results, int(settings.search.max_results)))

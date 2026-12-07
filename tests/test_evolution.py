@@ -4,6 +4,7 @@ from src.core.evolution import Playbook, PlaybookStore, SelfEvolutionEngine, app
 
 
 def _report(success: bool, quality: float, coverage: float, citation: float, cost: float = 0.01):
+    """Internal helper: report."""
     return {
         "success": success,
         "quality": {"score": quality, "coverage": coverage, "citation_traceability": citation},
@@ -14,6 +15,7 @@ def _report(success: bool, quality: float, coverage: float, citation: float, cos
 
 
 def test_diagnose_propose_promote(settings, tmp_path):
+    """Test diagnose propose promote."""
     engine = SelfEvolutionEngine()
     current = Playbook(version=0, workers=1, plan_angles=2, require_citation=False)
     weak = [_report(False, 0.5, 0.5, 0.1), _report(False, 0.55, 0.6, 0.1)]
@@ -35,6 +37,7 @@ def test_diagnose_propose_promote(settings, tmp_path):
 
 
 def test_apply_playbook(settings):
+    """Test apply playbook."""
     playbook = Playbook(workers=3, plan_angles=4, max_steps=9, repeat_limit=3, require_citation=True, lessons=["L1"])
     applied = apply_playbook(settings, playbook)
     assert applied.harness.max_workers == 3
@@ -47,6 +50,7 @@ def test_apply_playbook(settings):
 
 
 def test_playbook_store_roundtrip(tmp_path):
+    """Test playbook store roundtrip."""
     store = PlaybookStore(str(tmp_path / "playbook.json"))
     playbook = Playbook(version=3, workers=2, lessons=["x"])
     store.save(playbook, promoted=True, reason="test")

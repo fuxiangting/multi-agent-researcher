@@ -40,26 +40,32 @@ logger = get_logger("ToolRegistry")
 
 
 class ToolError(Exception):
+    """Base exception for tool-layer failures."""
     pass
 
 
 class PermissionDenied(ToolError):
+    """Raised when an agent is not allowed to call a tool."""
     pass
 
 
 class ValidationError(ToolError):
+    """Raised when tool arguments violate the JSON schema."""
     pass
 
 
 class RateLimitExceeded(ToolError):
+    """Raised when a tool exceeds its per-agent rate limit."""
     pass
 
 
 class CircuitOpen(ToolError):
+    """Raised when a tool circuit breaker is open."""
     pass
 
 
 def _json_type(annotation: Any) -> Tuple[str, Optional[list]]:
+    """Map a Python annotation to a JSON-schema type."""
     if annotation is inspect.Parameter.empty or annotation is Any:
         return "string", None
     origin = get_origin(annotation)
@@ -91,6 +97,7 @@ def _json_type(annotation: Any) -> Tuple[str, Optional[list]]:
 
 
 def build_schema(func: Callable) -> Dict[str, Any]:
+    """Build schema."""
     sig = inspect.signature(func)
     # ``from __future__ import annotations`` turns annotations into strings;
     # resolve them so the JSON schema gets integer/number/array, not "string".
@@ -119,6 +126,7 @@ def build_schema(func: Callable) -> Dict[str, Any]:
 
 
 def _type_ok(value: Any, json_type: str) -> bool:
+    """Check a value against a JSON-schema primitive type."""
     if value is None:
         return True
     if json_type == "string":
@@ -137,6 +145,7 @@ def _type_ok(value: Any, json_type: str) -> bool:
 
 
 def validate_arguments(schema: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    """Validate inputs and raise on violations."""
     if not isinstance(args, dict):
         raise ValidationError("arguments must be a JSON object")
     props: Dict[str, Any] = schema.get("properties", {})
@@ -165,6 +174,7 @@ def validate_arguments(schema: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
 
 @dataclass
 class ToolSpec:
+    """Tool metadata plus its OpenAI function schema."""
     name: str
     description: str
     parameters: Dict[str, Any]
@@ -179,6 +189,7 @@ class ToolSpec:
     max_output_chars: int = 12000
 
     def openai_schema(self) -> Dict[str, Any]:
+        """Openai schema."""
         return {
             "type": "function",
             "function": {
@@ -201,7 +212,9 @@ def tool(
     fallback: Optional[str] = None,
     parameters: Optional[Dict[str, Any]] = None,
 ) -> Callable[[Callable], Callable]:
+    """Tool."""
     def decorator(func: Callable) -> Callable:
+        """Decorator."""
         spec = ToolSpec(
             name=name or func.__name__,
             description=description or (func.__doc__ or "").strip().split("\n")[0] or func.__name__,
@@ -222,6 +235,7 @@ def tool(
 
 @dataclass
 class ToolResult:
+    """Normalized result of one tool execution."""
     ok: bool
     tool: str
     output: str = ""
@@ -232,6 +246,7 @@ class ToolResult:
     cached: bool = False
 
     def observation(self) -> str:
+        """Observation."""
         if self.ok:
             return self.output
         kind = "PERMISSION DENIED" if self.denied else "INVALID ARGUMENTS" if self.invalid else "TOOL ERROR"
@@ -239,25 +254,31 @@ class ToolResult:
 
 
 class AuditLog:
+    """Append-only JSONL audit sink for tool calls."""
     def __init__(self, path: str):
+        """Initialize AuditLog."""
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = asyncio.Lock()
 
     async def write(self, record: Dict[str, Any]) -> None:
+        """Write the provided content and return a status."""
         async with self._lock:
             with open(self.path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
 
 
 class RateLimiter:
+    """Sliding-window per-agent rate limiter."""
     def __init__(self, calls: int, seconds: float):
+        """Initialize RateLimiter."""
         self.calls = calls
         self.seconds = seconds
         self._events: Dict[str, Deque[float]] = defaultdict(deque)
         self._lock = asyncio.Lock()
 
     async def acquire(self, key: str) -> None:
+        """Acquire."""
         async with self._lock:
             now = time.monotonic()
             q = self._events[key]
@@ -271,12 +292,14 @@ class RateLimiter:
 
 
 class ToolRegistry:
+    """Tool schema validation, permissions, rate limits, retries, circuit breaker and audit."""
     def __init__(
         self,
         permissions: Dict[str, List[str]],
         audit_path: Optional[str] = None,
         event_bus: Any = None,
     ):
+        """Initialize ToolRegistry."""
         self.permissions = permissions
         self._tools: Dict[str, ToolSpec] = {}
         self._limiters: Dict[str, RateLimiter] = {}
@@ -288,6 +311,7 @@ class ToolRegistry:
 
     # ------------------------------------------------------------- registry
     def register(self, spec: ToolSpec) -> None:
+        """Register register."""
         if spec.name in self._tools:
             raise ToolError(f"duplicate tool: {spec.name}")
         self._tools[spec.name] = spec
@@ -295,21 +319,26 @@ class ToolRegistry:
             self._limiters[spec.name] = RateLimiter(*spec.rate_limit)
 
     def register_decorated(self, func: Callable) -> None:
+        """Register decorated."""
         spec = getattr(func, "_tool_spec", None)
         if spec is None:
             raise ToolError(f"{func!r} is not decorated with @tool")
         self.register(spec)
 
     def get(self, name: str) -> Optional[ToolSpec]:
+        """Return an item."""
         return self._tools.get(name)
 
     def names(self) -> List[str]:
+        """Names."""
         return sorted(self._tools)
 
     def schemas(self, agent: str) -> List[Dict[str, Any]]:
+        """Schemas."""
         return [spec.openai_schema() for name, spec in self._tools.items() if self.allowed(agent, name)]
 
     def _granted(self, agent: str) -> set:
+        """Resolve the permission set for an agent (workers inherit searcher)."""
         granted = set(self.permissions.get(agent, []))
         if not granted and agent.startswith("searcher_"):
             # worker instances share the base "searcher" permission set
@@ -317,6 +346,7 @@ class ToolRegistry:
         return granted
 
     def allowed(self, agent: str, tool_name: str) -> bool:
+        """Allowed."""
         spec = self._tools.get(tool_name)
         if spec is None:
             return False
@@ -332,6 +362,7 @@ class ToolRegistry:
         return False
 
     def permission_matrix(self) -> Dict[str, List[str]]:
+        """Permission matrix."""
         agents = set(self.permissions)
         agents.update({a for a in self.permissions if a == "searcher"})
         return {agent: sorted(t for t in self._tools if self.allowed(agent, t)) for agent in agents}
@@ -346,6 +377,7 @@ class ToolRegistry:
         call_id: str = "",
         run_id: str = "",
     ) -> ToolResult:
+        """Validate, authorize, rate-limit and execute a tool call."""
         started = time.perf_counter()
         spec = self._tools.get(tool_name)
         if spec is None:
@@ -442,6 +474,7 @@ class ToolRegistry:
 
     @staticmethod
     def _normalize(raw: Any, max_chars: int) -> str:
+        """Lowercase and normalize fixture text."""
         if raw is None:
             return "null"
         if isinstance(raw, str):
@@ -456,6 +489,7 @@ class ToolRegistry:
         return text
 
     def _emit(self, type_: str, **data: Any) -> None:
+        """Emit an event if an event bus is attached."""
         if self.event_bus:
             agent = data.pop("agent", "")
             self.event_bus.emit(type_, agent=agent, **data)
@@ -469,6 +503,7 @@ class ToolRegistry:
         args: Dict[str, Any],
         result: ToolResult,
     ) -> None:
+        """Write one tool audit record."""
         if not self.audit:
             return
         await self.audit.write(

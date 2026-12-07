@@ -14,7 +14,9 @@ from ..tools.sqlite_db import make_sqlite_tools
 
 
 class TunerAgent(BaseAgent):
+    """Applies review feedback and writes an optimized implementation."""
     def __init__(self, settings: Settings, llm: LLMClient, event_bus: EventBus, *, run_id: str = ""):
+        """Initialize TunerAgent."""
         config = AgentConfig(
             name="tuner",
             role="性能调优工程师",
@@ -27,6 +29,7 @@ class TunerAgent(BaseAgent):
         super().__init__(config, settings, llm, event_bus, run_id=run_id)
 
     def system_prompt(self) -> str:
+        """Build the role-specific system prompt for this agent."""
         return (
             "你是性能与稳定性调优工程师。读取 solution.py 与 review 意见，"
             "修复问题并做必要的优化（缓存、索引、边界处理），"
@@ -34,6 +37,7 @@ class TunerAgent(BaseAgent):
         )
 
     def _register_tools(self) -> None:
+        """Register the tools this agent is allowed to use."""
         workspace = str(Path(self.settings.harness.output_dir) / "workspace")
         self.add_tool(make_code_exec_tool(cwd=workspace))
         for tool_fn in make_file_tools(self.settings):

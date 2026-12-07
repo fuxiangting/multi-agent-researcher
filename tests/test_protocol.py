@@ -15,6 +15,7 @@ from src.core.protocol import (
 
 
 def test_strict_schema_rejects_missing_and_unknown_fields():
+    """Test strict schema rejects missing and unknown fields."""
     with pytest.raises(ProtocolError):
         A2AMessage.from_dict({"message_id": "m", "sender": "a", "receiver": "b", "payload": {}})
     valid = {
@@ -31,6 +32,7 @@ def test_strict_schema_rejects_missing_and_unknown_fields():
 
 
 def test_json_roundtrip():
+    """Test json roundtrip."""
     message = new_message(MessageType.TASK_DISPATCH, "planner", "worker", {"task": "x"})
     clone = A2AMessage.from_json(message.to_json())
     assert clone.message_id == message.message_id
@@ -39,6 +41,7 @@ def test_json_roundtrip():
 
 
 async def test_idempotency_store_replays_cached_result():
+    """Test idempotency store replays cached result."""
     store = IdempotencyStore()
     status, _ = await store.begin("m1")
     assert status == "new"
@@ -50,6 +53,7 @@ async def test_idempotency_store_replays_cached_result():
 
 
 def test_heartbeat_monitor():
+    """Test heartbeat monitor."""
     monitor = HeartbeatMonitor(timeout=0.2)
     monitor.register("a")
     monitor.register("b")

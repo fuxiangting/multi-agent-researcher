@@ -11,6 +11,7 @@ from .judge import DEFAULT_SECTIONS, HeuristicJudge, LLMJudge, QualityScore
 
 @dataclass
 class EvaluationReport:
+    """Five-part evaluation report."""
     topic: str
     success: bool
     completion: Dict[str, Any]
@@ -23,13 +24,16 @@ class EvaluationReport:
     threshold: float = 0.72
 
     def to_dict(self) -> Dict[str, Any]:
+        """Convert to dict."""
         return asdict(self)
 
     @property
     def score(self) -> float:
+        """Score."""
         return 0.55 * (1.0 if self.success else 0.0) + 0.45 * float(self.quality.get("score", 0))
 
     def format_markdown(self) -> str:
+        """Format markdown."""
         q = self.quality
         e = self.efficiency
         s = self.stability
@@ -50,7 +54,9 @@ class EvaluationReport:
 
 
 class Evaluator:
+    """Five-part evaluation: completion, quality, tool efficiency, stability, cost."""
     def __init__(self, judge: Optional[Any] = None, require_citation: bool = True, threshold: float = 0.72):
+        """Initialize Evaluator."""
         self.judge = judge or HeuristicJudge(require_citation=require_citation)
         self.require_citation = require_citation
         self.threshold = threshold
@@ -66,6 +72,7 @@ class Evaluator:
         architecture: str = "",
         run_id: str = "",
     ) -> EvaluationReport:
+        """Compute the five-part evaluation report."""
         expected = expected or {}
         counters = metrics.get("counters", {}) if metrics else {}
         if isinstance(self.judge, HeuristicJudge):
@@ -130,18 +137,21 @@ class Evaluator:
 
     @staticmethod
     def success_rate(reports: List[EvaluationReport]) -> float:
+        """Success rate."""
         if not reports:
             return 0.0
         return sum(1 for r in reports if r.success) / len(reports)
 
     @staticmethod
     def average_score(reports: List[EvaluationReport]) -> float:
+        """Average score."""
         if not reports:
             return 0.0
         return sum(r.score for r in reports) / len(reports)
 
     @staticmethod
     def compare(name_a: str, reports_a: List[EvaluationReport], name_b: str, reports_b: List[EvaluationReport]) -> Dict[str, Any]:
+        """Compare."""
         return {
             "a": {
                 "name": name_a,

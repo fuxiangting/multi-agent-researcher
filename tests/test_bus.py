@@ -8,18 +8,22 @@ from src.runtime.events import EventBus
 
 
 class Dummy:
+    """Dummy."""
     def __init__(self, name: str, heartbeat: bool = True):
+        """Initialize Dummy."""
         self.name = name
         self.heartbeat_enabled = heartbeat
         self.count = 0
 
     async def handle_message(self, message):
+        """Handle message."""
         self.count += 1
         await asyncio.sleep(0.02)
         return message.reply(MessageType.TASK_RESULT, {"result": "ok", "count": self.count})
 
 
 async def test_duplicate_message_id_executes_once():
+    """Test duplicate message id executes once."""
     bus = MessageBus(EventBus("t"), heartbeat_timeout=1.0, heartbeat_interval=0.2)
     await bus.start()
     worker = Dummy("w")
@@ -33,6 +37,7 @@ async def test_duplicate_message_id_executes_once():
 
 
 async def test_heartbeat_detects_dead_agent():
+    """Test heartbeat detects dead agent."""
     bus = MessageBus(EventBus("t2"), heartbeat_timeout=0.25, heartbeat_interval=0.1)
     await bus.start()
     live = Dummy("live")

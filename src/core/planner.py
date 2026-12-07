@@ -40,6 +40,7 @@ logger = get_logger("Planner")
 
 @dataclass
 class SubQuestion:
+    """One planned sub-question with its worker, difficulty and model route."""
     id: str
     question: str
     worker: str = "searcher_1"
@@ -49,6 +50,7 @@ class SubQuestion:
     model: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
+        """Convert to dict."""
         return {
             "id": self.id,
             "question": self.question,
@@ -62,6 +64,7 @@ class SubQuestion:
 
 @dataclass
 class Plan:
+    """A topic decomposition produced by the planner."""
     topic: str
     subquestions: List[SubQuestion]
     strategy: str = "parallel"
@@ -69,6 +72,7 @@ class Plan:
     raw: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
+        """Convert to dict."""
         return {
             "topic": self.topic,
             "strategy": self.strategy,
@@ -79,6 +83,7 @@ class Plan:
 
 @dataclass
 class ResearchResult:
+    """Complete output of one research run."""
     topic: str
     report: str
     plan: Plan
@@ -92,6 +97,7 @@ class ResearchResult:
     run_id: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
+        """Convert to dict."""
         return {
             "topic": self.topic,
             "report": self.report,
@@ -108,6 +114,7 @@ class ResearchResult:
 
 
 class PlannerAgent:
+    """Plans sub-questions, dispatches workers, merges results and composes the report."""
     def __init__(
         self,
         settings: Settings,
@@ -117,6 +124,7 @@ class PlannerAgent:
         run_id: str = "",
         metrics: Optional[MetricsCollector] = None,
     ):
+        """Initialize PlannerAgent."""
         self.settings = settings
         self.llm = llm
         self.event_bus = event_bus
@@ -136,6 +144,7 @@ class PlannerAgent:
 
     # ------------------------------------------------------------------ setup
     def _make_workers(self, count: int, run_id: str) -> List[Any]:
+        """Create the searcher worker pool for one run."""
         from ..agents.searcher_agent import SearcherAgent
 
         workers = []
@@ -153,11 +162,13 @@ class PlannerAgent:
         return workers
 
     def _make_writer(self, run_id: str) -> Any:
+        """Create the writer agent for one run."""
         from ..agents.writer_agent import WriterAgent
 
         return WriterAgent(self.settings, self.llm, self.event_bus, run_id=run_id)
 
     async def _setup_mq(self, worker_count: int, run_id: str) -> None:
+        """Create the message bus, workers and writer for MQ mode."""
         self.bus = MessageBus(
             self.event_bus,
             idempotency_path=f"{self.settings.harness.output_dir}/idempotency.db",
@@ -173,12 +184,14 @@ class PlannerAgent:
         await self.bus.register(self.writer)
 
     async def _teardown_mq(self) -> None:
+        """Stop the message bus and background tasks."""
         if self.bus:
             await self.bus.stop()
             self.bus = None
 
     # ------------------------------------------------------------- planning
     async def plan(self, topic: str, worker_count: int = 3, max_angles: Optional[int] = None) -> Plan:
+        """Decompose a topic into routed sub-questions."""
         prompt = (
             "你是任务规划器。把调研主题拆成 3-5 个互不重复、可独立检索的子问题。\n"
             "只输出 JSON：{\"strategy\":\"parallel\",\"subquestions\":[{\"id\":\"q1\","
@@ -221,6 +234,7 @@ class PlannerAgent:
         return self._annotate_routes(plan)
 
     def _annotate_routes(self, plan: Plan) -> Plan:
+        """Attach difficulty, tier and model to every sub-question."""
         for sub in plan.subquestions:
             route = self.model_router.classify(sub.question, "react")
             sub.difficulty = route.difficulty
@@ -229,6 +243,7 @@ class PlannerAgent:
         return plan
 
     def _parse_plan(self, topic: str, content: str, worker_count: int) -> Optional[Plan]:
+        """Parse and validate the planner JSON, or return None."""
         text = content.strip()
         if "```" in text:
             text = text.split("```")[1]
@@ -262,6 +277,7 @@ class PlannerAgent:
 
     @staticmethod
     def _heuristic_plan(topic: str, worker_count: int) -> Plan:
+        """Deterministic fallback decomposition when the LLM plan is invalid."""
         templates = [
             ("q1", f"{topic} 的核心概念、最新进展与代表性工作"),
             ("q2", f"{topic} 的关键技术路线、架构与实现要点"),
@@ -282,6 +298,7 @@ class PlannerAgent:
         worker_count: int = 3,
         plan_angles: int = 3,
     ) -> ResearchResult:
+        """Run the full research pipeline with the selected architecture."""
         started = time.perf_counter()
         self.event_bus.emit("run_started", agent="planner", topic=topic, architecture=architecture)
         plan = await self.plan(topic, worker_count, max_angles=plan_angles)
@@ -315,6 +332,7 @@ class PlannerAgent:
         return result
 
     async def _research_single(self, topic: str, plan: Plan) -> ResearchResult:
+        """Run the single-agent baseline."""
         from ..agents.solo_agent import SoloResearchAgent
 
         self.solo = SoloResearchAgent(self.settings, self.llm, self.event_bus, run_id=self.run_id)
@@ -344,11 +362,13 @@ class PlannerAgent:
         )
 
     async def _research_direct(self, topic: str, plan: Plan, worker_count: int) -> ResearchResult:
+        """Run workers via direct method calls (generation 2)."""
         workers = self._make_workers(worker_count, self.run_id)
         self.workers = workers
         sem = asyncio.Semaphore(worker_count)
 
         async def run_one(sub: SubQuestion, worker) -> Dict[str, Any]:
+            """Run one."""
             async with sem:
                 result = await worker.run_react(
                     sub.question, model=sub.model or None, tier=sub.tier or None
@@ -374,11 +394,13 @@ class PlannerAgent:
         return await self._compose(topic, plan, results, "direct")
 
     async def _research_mq(self, topic: str, plan: Plan, worker_count: int) -> ResearchResult:
+        """Dispatch tasks through the A2A message bus and collect results."""
         await self._setup_mq(worker_count, self.run_id)
         assert self.bus is not None
         sem = asyncio.Semaphore(worker_count)
 
         async def dispatch(sub: SubQuestion, attempt: int = 0) -> Dict[str, Any]:
+            """Dispatch."""
             async with sem:
                 worker = self._pick_worker()
                 start = time.perf_counter()
@@ -443,6 +465,7 @@ class PlannerAgent:
         return await self._compose(topic, plan, results, "mq")
 
     def _pick_worker(self) -> Any:
+        """Choose the next alive worker, degrading if all are dead."""
         if not self.workers:
             raise RuntimeError("no workers configured")
         if self.bus:
@@ -467,6 +490,7 @@ class PlannerAgent:
         architecture: str,
     ) -> ResearchResult:
         # dedupe by task id, keeping the highest-confidence copy
+        """Deduplicate results, canonicalize sources and compose the report."""
         deduped: Dict[str, Dict[str, Any]] = {}
         for item in results:
             key = str(item.get("task_id") or item.get("question"))
@@ -516,6 +540,7 @@ class PlannerAgent:
         )
 
     async def _canonical_sources(self, results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Deduplicate sources by URL and assign S1..Sn ids."""
         seen: Dict[str, Dict[str, Any]] = {}
         for result in results:
             for src in result.get("sources", []) or []:
@@ -535,6 +560,7 @@ class PlannerAgent:
 
     @staticmethod
     def _verify_citations(report: str, sources: List[Dict[str, Any]]) -> List[str]:
+        """Return citation ids that do not exist in the source list."""
         valid = {s["id"] for s in sources}
         refs = set(re.findall(r"\[(S\d+)\]", report))
         return sorted(refs - valid)

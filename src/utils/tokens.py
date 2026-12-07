@@ -15,6 +15,7 @@ except Exception:  # pragma: no cover
 
 @lru_cache(maxsize=8)
 def _encoder(model: str):
+    """Internal helper: encoder."""
     if not _HAS_TIKTOKEN:
         return None
     try:
@@ -27,6 +28,7 @@ def _encoder(model: str):
 
 
 def count_tokens(text: str, model: str = "gpt-4o-mini") -> int:
+    """Count tokens."""
     if not text:
         return 0
     enc = _encoder(model)
@@ -38,6 +40,7 @@ def count_tokens(text: str, model: str = "gpt-4o-mini") -> int:
 
 
 def count_message_tokens(messages: Iterable[dict], model: str = "gpt-4o-mini") -> int:
+    """Count message tokens."""
     total = 3
     for msg in messages:
         total += 4

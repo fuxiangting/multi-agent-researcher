@@ -18,6 +18,7 @@ from ..tools.web_reader import make_reader_tool
 
 
 class SearcherAgent(BaseAgent):
+    """Worker agent that performs iterative Agentic Search."""
     def __init__(
         self,
         settings: Settings,
@@ -28,6 +29,7 @@ class SearcherAgent(BaseAgent):
         name: str = "searcher",
         heartbeat_enabled: bool = True,
     ):
+        """Initialize SearcherAgent."""
         self.notes: List[Dict[str, Any]] = []
         config = AgentConfig(
             name=name,
@@ -42,6 +44,7 @@ class SearcherAgent(BaseAgent):
         super().__init__(config, settings, llm, event_bus, run_id=run_id)
 
     def system_prompt(self) -> str:
+        """Build the role-specific system prompt for this agent."""
         return (
             "你是检索专家。围绕子问题做 Agentic Search：\n"
             "1. 每次只搜索一个聚焦的 query，不要重复同一 query。\n"
@@ -52,6 +55,7 @@ class SearcherAgent(BaseAgent):
         )
 
     def _register_tools(self) -> None:
+        """Register the tools this agent is allowed to use."""
         cache = SearchCache(self.settings.search.cache_size, self.settings.search.cache_ttl)
         self.add_tool(make_search_tool(self.settings, cache))
         self.add_tool(make_github_search_tool(self.settings, cache))
@@ -68,6 +72,7 @@ class SearcherAgent(BaseAgent):
             dangerous=False,
         )
         async def note_finding(claim: str, source_url: str, confidence: float = 0.7) -> Dict[str, Any]:
+            """Record a grounded finding with its source URL."""
             self.notes.append({"claim": claim, "source_url": source_url, "confidence": confidence})
             return {"ok": True, "notes": len(self.notes)}
 

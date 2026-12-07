@@ -19,7 +19,9 @@ from ..tools.web_reader import make_reader_tool
 
 
 class SoloResearchAgent(BaseAgent):
+    """Single-agent baseline that owns search, reading and writing."""
     def __init__(self, settings: Settings, llm: LLMClient, event_bus: EventBus, *, run_id: str = ""):
+        """Initialize SoloResearchAgent."""
         config = AgentConfig(
             name="solo_agent",
             role="独立研究员",
@@ -32,6 +34,7 @@ class SoloResearchAgent(BaseAgent):
         super().__init__(config, settings, llm, event_bus, run_id=run_id)
 
     def system_prompt(self) -> str:
+        """Build the role-specific system prompt for this agent."""
         return (
             "你是独立研究员，所有工作都在同一个上下文里完成。"
             "先搜索、再读 1-2 个页面、然后直接写报告。"
@@ -39,6 +42,7 @@ class SoloResearchAgent(BaseAgent):
         )
 
     def _register_tools(self) -> None:
+        """Register the tools this agent is allowed to use."""
         cache = SearchCache(self.settings.search.cache_size, self.settings.search.cache_ttl)
         self.add_tool(make_search_tool(self.settings, cache))
         self.add_tool(make_github_search_tool(self.settings, cache))

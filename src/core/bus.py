@@ -31,6 +31,7 @@ logger = get_logger("MessageBus")
 
 @dataclass
 class Endpoint:
+    """A registered agent mailbox and its background tasks."""
     name: str
     agent: Any
     mailbox: asyncio.Queue = field(default_factory=asyncio.Queue)
@@ -40,6 +41,7 @@ class Endpoint:
 
 
 class MessageBus:
+    """Async A2A mailbox/request-reply bus with idempotency and heartbeats."""
     def __init__(
         self,
         event_bus: Any = None,
@@ -49,6 +51,7 @@ class MessageBus:
         heartbeat_interval: float = 0.4,
         default_timeout: float = 120.0,
     ):
+        """Initialize MessageBus."""
         self.event_bus = event_bus
         self.endpoints: Dict[str, Endpoint] = {}
         self.idempotency = IdempotencyStore(idempotency_path)
@@ -63,11 +66,13 @@ class MessageBus:
 
     # -------------------------------------------------------------- lifecycle
     async def start(self) -> None:
+        """Start background tasks."""
         self._running = True
         if self._monitor_task is None:
             self._monitor_task = asyncio.create_task(self._monitor_loop(), name="heartbeat-monitor")
 
     async def stop(self) -> None:
+        """Stop background tasks and release resources."""
         self._running = False
         for endpoint in self.endpoints.values():
             for task in (endpoint.consumer, endpoint.heartbeat):
@@ -79,6 +84,7 @@ class MessageBus:
         self._pending.clear()
 
     async def register(self, agent: Any, *, heartbeat: bool = True) -> Endpoint:
+        """Register register."""
         name = agent.name
         if name in self.endpoints:
             return self.endpoints[name]
@@ -143,6 +149,7 @@ class MessageBus:
         correlation_id: Optional[str] = None,
         message_id: Optional[str] = None,
     ) -> A2AMessage:
+        """Send a request and await its correlated reply."""
         cid = correlation_id or f"corr_{int(time.time() * 1000)}_{len(self._pending)}"
         message = new_message(msg_type, sender, receiver, payload, correlation_id=cid)
         if message_id:
@@ -170,6 +177,7 @@ class MessageBus:
         message_id: Optional[str] = None,
         timeout: Optional[float] = None,
     ) -> A2AMessage:
+        """Dispatch a task and await the worker result."""
         correlation_id = message_id or f"corr_{int(time.time() * 1000)}_{len(self._pending)}"
         return await self.request(
             MessageType.TASK_DISPATCH,
@@ -182,13 +190,16 @@ class MessageBus:
         )
 
     def dead_agents(self) -> List[str]:
+        """Dead agents."""
         return self.heartbeat.dead_agents()
 
     def alive(self, agent: str) -> bool:
+        """Alive."""
         return self.heartbeat.alive(agent)
 
     # -------------------------------------------------------------- internals
     async def _consume(self, endpoint: Endpoint) -> None:
+        """Consume one agent mailbox until the bus stops."""
         while self._running:
             try:
                 message: A2AMessage = await endpoint.mailbox.get()
@@ -203,6 +214,7 @@ class MessageBus:
                 self._emit("a2a_consumer_error", agent=endpoint.name, error=str(exc))
 
     async def _handle(self, endpoint: Endpoint, message: A2AMessage) -> None:
+        """Apply idempotency, invoke the agent and publish its reply."""
         self._emit("a2a_received", message_id=message.message_id, msg_type=message.msg_type.value,
                    sender=message.sender, receiver=endpoint.name)
         if message.msg_type == MessageType.HEARTBEAT:
@@ -241,10 +253,12 @@ class MessageBus:
         await self.publish(response)
 
     async def _publish_reply(self, original: A2AMessage, msg_type: MessageType, payload: Dict[str, Any]) -> None:
+        """Publish a reply to an original message."""
         reply = original.reply(msg_type, payload)
         await self.publish(reply)
 
     async def _heartbeat_loop(self, name: str) -> None:
+        """Publish periodic heartbeats for one agent."""
         while self._running:
             try:
                 await asyncio.sleep(self.heartbeat_interval)
@@ -256,6 +270,7 @@ class MessageBus:
                 logger.debug("heartbeat failed for %s: %s", name, exc)
 
     async def _monitor_loop(self) -> None:
+        """Detect agents that stopped heartbeating."""
         while self._running:
             try:
                 await asyncio.sleep(0.1)
@@ -269,11 +284,13 @@ class MessageBus:
                 logger.debug("monitor error: %s", exc)
 
     def _emit(self, type_: str, **data: Any) -> None:
+        """Emit an event if an event bus is attached."""
         if self.event_bus:
             agent = data.pop("agent", "")
             self.event_bus.emit(type_, agent=agent, **data)
 
     def stats(self) -> Dict[str, Any]:
+        """Stats."""
         return {
             "endpoints": sorted(self.endpoints),
             "pending_requests": len(self._pending),

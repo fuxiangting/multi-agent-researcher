@@ -35,21 +35,25 @@ from . import fixtures
 
 @dataclass
 class ScenarioResult:
+    """Result of one demo scenario."""
     title: str
     passed: bool
     lines: List[str]
 
     def render(self) -> str:
+        """Render the object for display."""
         head = f"[{'PASS' if self.passed else 'FAIL'}] {self.title}"
         return head + "\n" + "\n".join(f"  {line}" for line in self.lines)
 
 
 def _slug(text: str, limit: int = 24) -> str:
+    """Create a filesystem-safe slug."""
     cleaned = re.sub(r"[^0-9A-Za-z一-鿿]+", "_", text or "topic").strip("_")
     return (cleaned or "topic")[:limit]
 
 
 def _prepare(base: Settings, name: str) -> Settings:
+    """Clone settings and redirect output/checkpoint/trace paths."""
     settings = copy.deepcopy(base)
     root = Path(base.harness.output_dir) / name
     settings.harness.output_dir = str(root)
@@ -65,6 +69,7 @@ def _prepare(base: Settings, name: str) -> Settings:
 # ---------------------------------------------------------------------------
 
 async def run_research_demo(base: Settings, topic: str = "RAG 技术最新进展") -> ScenarioResult:
+    """Run research demo."""
     settings = _prepare(base, "01_research")
     rt = HarnessRuntime(settings, run_id=f"demo_research_{int(time.time())}")
     result, report = await rt.research_and_evaluate(topic, workers=3)
@@ -105,6 +110,7 @@ async def run_research_demo(base: Settings, topic: str = "RAG 技术最新进展
 # ---------------------------------------------------------------------------
 
 async def run_routing_demo(base: Settings) -> ScenarioResult:
+    """Run routing demo."""
     settings = copy.deepcopy(base)
     settings.llm.difficulty_routing = True
     settings.llm.tiers = {}  # show the model-tier mapping without provider overrides
@@ -144,18 +150,22 @@ async def run_routing_demo(base: Settings) -> ScenarioResult:
 # ---------------------------------------------------------------------------
 
 class _DummyWorker:
+    """Minimal A2A worker used by the A2A demo."""
     def __init__(self, name: str, heartbeat: bool = True):
+        """Initialize _DummyWorker."""
         self.name = name
         self.heartbeat_enabled = heartbeat
         self.count = 0
 
     async def handle_message(self, message: A2AMessage) -> A2AMessage:
+        """Handle message."""
         self.count += 1
         await asyncio.sleep(0.05)
         return message.reply(MessageType.TASK_RESULT, {"result": "ok", "executions": self.count})
 
 
 async def run_a2a_demo(base: Settings) -> ScenarioResult:
+    """Run a2a demo."""
     settings = _prepare(base, "02_a2a")
     event_bus = EventBus("demo_a2a", str(Path(settings.harness.trace_dir) / "a2a.jsonl"))
     bus = MessageBus(event_bus, heartbeat_timeout=0.8, heartbeat_interval=0.2)
@@ -198,6 +208,7 @@ async def run_a2a_demo(base: Settings) -> ScenarioResult:
 # ---------------------------------------------------------------------------
 
 async def run_memory_demo(base: Settings) -> ScenarioResult:
+    """Run memory demo."""
     memory_settings = MemorySettings(
         short_term_tokens=320,
         semantic_tokens=220,
@@ -242,15 +253,19 @@ async def run_memory_demo(base: Settings) -> ScenarioResult:
 # ---------------------------------------------------------------------------
 
 class _LoopAgent(BaseAgent):
+    """Minimal tool-using agent used by the guard demo."""
     def _register_tools(self) -> None:
+        """Register the tools this agent is allowed to use."""
         @tool(name="ping", description="ping")
         async def ping(value: str) -> str:
+            """Ping."""
             return "pong"
 
         self.add_tool(ping)
 
 
 async def run_loop_demo(base: Settings) -> ScenarioResult:
+    """Run loop demo."""
     settings = copy.deepcopy(base)
     settings.permissions["loop_agent"] = ["ping"]
     settings.permissions["budget_agent"] = ["ping"]
@@ -258,6 +273,7 @@ async def run_loop_demo(base: Settings) -> ScenarioResult:
     llm = MockLLM(settings.llm)
 
     def loop_handler(ctx: MockContext) -> LLMResponse:
+        """Loop handler."""
         if ctx.purpose == "final":
             return mock_final("已收敛：同一工具重复调用被检测到，基于已有信息给出结论。置信度: 0.55")
         return mock_tool("ping", value="same-args")
@@ -280,6 +296,7 @@ async def run_loop_demo(base: Settings) -> ScenarioResult:
     loop_events = [e for e in event_bus.history() if e.type in ("loop_detected", "react_forced_convergence")]
 
     def budget_handler(ctx: MockContext) -> LLMResponse:
+        """Budget handler."""
         if ctx.purpose == "final":
             return mock_final("预算耗尽，已强制收敛并标注不确定。置信度: 0.5")
         return mock_tool("ping", value="fill-token-budget" * 4)
@@ -316,6 +333,7 @@ async def run_loop_demo(base: Settings) -> ScenarioResult:
 # ---------------------------------------------------------------------------
 
 async def run_software_demo(base: Settings) -> ScenarioResult:
+    """Run software demo."""
     settings = _prepare(base, "05_software")
     rt = HarnessRuntime(settings, run_id=f"demo_software_{int(time.time())}")
     result = await rt.software("实现告警分析函数，统计 CPU 超阈值次数并按设备聚合")
@@ -342,6 +360,7 @@ async def run_software_demo(base: Settings) -> ScenarioResult:
 # ---------------------------------------------------------------------------
 
 async def run_langgraph_demo(base: Settings) -> ScenarioResult:
+    """Run langgraph demo."""
     settings = _prepare(base, "05b_langgraph")
     rt = HarnessRuntime(settings, run_id=f"demo_langgraph_{int(time.time())}")
     try:
@@ -372,20 +391,24 @@ async def run_langgraph_demo(base: Settings) -> ScenarioResult:
 
 
 async def run_recovery_demo(base: Settings) -> ScenarioResult:
+    """Run recovery demo."""
     settings = _prepare(base, "06_recovery")
     checkpoint = Checkpointer(str(Path(settings.harness.checkpoint_dir) / "recovery.db"))
     event_bus = EventBus("demo_recovery")
     run_id = "recovery_demo"
 
     async def node_a(state: Dict[str, Any]) -> Dict[str, Any]:
+        """Node a."""
         return {"a": True}
 
     async def node_b(state: Dict[str, Any]) -> Dict[str, Any]:
+        """Node b."""
         if not state.get("allow_b"):
             raise RuntimeError("simulated crash in node_b")
         return {"b": True}
 
     async def node_c(state: Dict[str, Any]) -> Dict[str, Any]:
+        """Node c."""
         return {"c": True}
 
     graph = WorkflowGraph("recovery", entry="a", checkpointer=checkpoint, event_bus=event_bus, run_id=run_id)
@@ -425,6 +448,7 @@ async def run_recovery_demo(base: Settings) -> ScenarioResult:
 # ---------------------------------------------------------------------------
 
 def _avg(reports: List[EvaluationReport], attr: str) -> float:
+    """Average an evaluation metric across reports."""
     if not reports:
         return 0.0
     if attr == "quality":
@@ -439,6 +463,7 @@ def _avg(reports: List[EvaluationReport], attr: str) -> float:
 
 
 async def run_baseline_demo(base: Settings) -> ScenarioResult:
+    """Run baseline demo."""
     topics = fixtures.demo_topics()[:2]
     single_reports: List[EvaluationReport] = []
     multi_reports: List[EvaluationReport] = []
@@ -482,6 +507,7 @@ async def run_baseline_demo(base: Settings) -> ScenarioResult:
 # ---------------------------------------------------------------------------
 
 async def _run_suite(base: Settings, playbook: Playbook, topics: List[str], tag: str) -> Tuple[List[Any], List[EvaluationReport]]:
+    """Run a topic suite with one playbook."""
     results = []
     reports = []
     for i, topic in enumerate(topics):
@@ -504,6 +530,7 @@ async def _run_suite(base: Settings, playbook: Playbook, topics: List[str], tag:
 
 
 def _suite_line(name: str, reports: List[EvaluationReport]) -> str:
+    """Format a one-line evaluation summary."""
     return (
         f"{name}: success={Evaluator.success_rate(reports):.2f}, "
         f"quality={_avg(reports, 'quality'):.3f}, coverage={sum(r.quality.get('coverage',0) for r in reports)/max(1,len(reports)):.2f}, "
@@ -513,6 +540,7 @@ def _suite_line(name: str, reports: List[EvaluationReport]) -> str:
 
 
 async def run_evolution_demo(base: Settings) -> ScenarioResult:
+    """Run evolution demo."""
     topics = fixtures.demo_topics()
     store = PlaybookStore(str(Path(base.harness.output_dir) / "08_evolution" / "playbook.json"))
     engine = SelfEvolutionEngine(store)

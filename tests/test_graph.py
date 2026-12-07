@@ -7,17 +7,21 @@ from src.runtime.graph import GraphLoopError, WorkflowGraph
 
 
 async def test_checkpoint_resume(tmp_path):
+    """Test checkpoint resume."""
     cp = Checkpointer(str(tmp_path / "cp.db"))
 
     async def a(state):
+        """A."""
         return {"a": 1}
 
     async def b(state):
+        """B."""
         if not state.get("allow_b"):
             raise RuntimeError("boom")
         return {"b": 1}
 
     async def c(state):
+        """C."""
         return {"c": 1}
 
     graph = WorkflowGraph("g", entry="a", checkpointer=cp, run_id="r1")
@@ -39,10 +43,13 @@ async def test_checkpoint_resume(tmp_path):
 
 
 async def test_loop_is_bounded():
+    """Test loop is bounded."""
     async def a(state):
+        """A."""
         return {"a": state.get("a", 0) + 1}
 
     async def b(state):
+        """B."""
         return {"b": state.get("b", 0) + 1}
 
     graph = WorkflowGraph("loop", entry="a")

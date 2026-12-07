@@ -4,6 +4,7 @@ from src.runtime.harness import HarnessRuntime
 
 
 async def test_offline_research_end_to_end(settings):
+    """Test offline research end to end."""
     runtime = HarnessRuntime(settings, run_id="test_research")
     result, report = await runtime.research_and_evaluate("RAG 技术最新进展", workers=3)
     assert result.report
@@ -14,6 +15,7 @@ async def test_offline_research_end_to_end(settings):
 
 
 async def test_offline_software_chain(settings):
+    """Test offline software chain."""
     runtime = HarnessRuntime(settings, run_id="test_software")
     result = await runtime.software("实现告警分析函数，统计 CPU 超阈值次数并按设备聚合")
     assert result["verdict"]["pass"] is True

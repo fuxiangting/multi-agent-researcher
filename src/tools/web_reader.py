@@ -22,6 +22,7 @@ _PRIVATE_HOSTS = ("localhost", "127.", "10.", "192.168.", "169.254.", "0.0.0.0")
 
 
 def is_public_url(url: str) -> bool:
+    """Return whether public url."""
     try:
         parsed = urllib.parse.urlparse(url)
     except Exception:
@@ -39,6 +40,7 @@ def is_public_url(url: str) -> bool:
 
 
 def _extract(html: str) -> tuple[str, str]:
+    """Extract the title and clean text from HTML."""
     from bs4 import BeautifulSoup
 
     soup = BeautifulSoup(html, "lxml")
@@ -51,6 +53,7 @@ def _extract(html: str) -> tuple[str, str]:
 
 
 def make_reader_tool(settings: Settings) -> Callable:
+    """Create reader tool."""
     @tool(
         name="read_page",
         description="读取网页正文，返回标题、URL、正文和长度。",
@@ -59,6 +62,7 @@ def make_reader_tool(settings: Settings) -> Callable:
         retries=1,
     )
     async def read_page(url: str, max_chars: int = 3000) -> Dict[str, Any]:
+        """Fetch a page and return its clean text."""
         max_chars = max(200, min(8000, int(max_chars)))
         if settings.offline:
             from ..demo.fixtures import lookup_url

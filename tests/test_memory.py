@@ -5,6 +5,7 @@ from src.core.memory import LayeredMemory, LocalHashEmbedding
 
 
 async def test_layered_memory_compacts_and_recalls():
+    """Test layered memory compacts and recalls."""
     settings = MemorySettings(
         short_term_tokens=300,
         semantic_tokens=200,
@@ -34,6 +35,7 @@ async def test_layered_memory_compacts_and_recalls():
 
 
 async def test_memory_keeps_recent_messages_verbatim():
+    """Test memory keeps recent messages verbatim."""
     settings = MemorySettings(short_term_tokens=120, semantic_tokens=120, context_tokens=240, embedding_dim=64)
     memory = LayeredMemory(settings, LocalHashEmbedding(64), agent="test")
     for i in range(10):

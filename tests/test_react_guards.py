@@ -7,18 +7,23 @@ from src.runtime.llm import MockLLM, mock_final, mock_tool
 
 
 class LoopAgent(BaseAgent):
+    """LoopAgent."""
     def _register_tools(self) -> None:
+        """Internal helper: register tools."""
         @tool(name="ping", description="ping")
         async def ping(value: str) -> str:
+            """Ping."""
             return "pong"
 
         self.add_tool(ping)
 
 
 async def test_repeat_pattern_guard(settings):
+    """Test repeat pattern guard."""
     llm = MockLLM(settings.llm)
 
     def handler(ctx):
+        """Handler."""
         if ctx.purpose == "final":
             return mock_final("收敛：已基于现有观察给出结论。置信度: 0.5")
         return mock_tool("ping", value="same")
@@ -38,9 +43,11 @@ async def test_repeat_pattern_guard(settings):
 
 
 async def test_token_budget_guard(settings):
+    """Test token budget guard."""
     llm = MockLLM(settings.llm)
 
     def handler(ctx):
+        """Handler."""
         if ctx.purpose == "final":
             return mock_final("预算耗尽，已收敛。置信度: 0.4")
         return mock_tool("ping", value="x" * 80)

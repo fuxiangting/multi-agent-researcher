@@ -12,6 +12,7 @@ DEFAULT_SECTIONS = ["摘要", "关键发现", "技术细节", "风险", "参考�
 
 @dataclass
 class QualityScore:
+    """Four-dimensional report quality score."""
     score: float
     coverage: float
     relevance: float
@@ -20,6 +21,7 @@ class QualityScore:
     details: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
+        """Convert to dict."""
         return {
             "score": round(self.score, 4),
             "coverage": round(self.coverage, 4),
@@ -31,7 +33,9 @@ class QualityScore:
 
 
 class HeuristicJudge:
+    """Deterministic four-dimensional report quality judge."""
     def __init__(self, require_citation: bool = True):
+        """Initialize HeuristicJudge."""
         self.require_citation = require_citation
 
     @staticmethod
@@ -53,6 +57,7 @@ class HeuristicJudge:
         sources: List[Dict[str, Any]],
         expected: Optional[Dict[str, Any]] = None,
     ) -> QualityScore:
+        """Score coverage, relevance, citation and structure deterministically."""
         expected = expected or {}
         keywords = expected.get("keywords", [])
         sections = expected.get("sections", DEFAULT_SECTIONS)
@@ -105,6 +110,7 @@ class LLMJudge:
     """LLM-as-Judge with the heuristic as a deterministic fallback."""
 
     def __init__(self, llm, fallback: Optional[HeuristicJudge] = None, model: str = ""):
+        """Initialize LLMJudge."""
         self.llm = llm
         self.fallback = fallback or HeuristicJudge()
         self.model = model
@@ -116,6 +122,7 @@ class LLMJudge:
         sources: List[Dict[str, Any]],
         expected: Optional[Dict[str, Any]] = None,
     ) -> QualityScore:
+        """Judge."""
         prompt = (
             "给下面这份调研报告打分，四维各 0-1：coverage（是否覆盖核心问题）、"
             "relevance（是否切题）、citation_traceability（引用是否可溯源）、"

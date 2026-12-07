@@ -20,14 +20,17 @@ from . import fixtures
 # ---------------------------------------------------------------------------
 
 def _text(value: Any) -> str:
+    """Convert a value to a string safely."""
     return str(value or "")
 
 
 def _all_text(ctx: MockContext) -> str:
+    """Join all message contents for prompt parsing."""
     return "\n".join(_text(m.get("content")) for m in ctx.messages)
 
 
 def _task_text(ctx: MockContext) -> str:
+    """Return the original task text, skipping harness/recall messages."""
     for msg in ctx.messages:
         if msg.get("role") == "user":
             content = _text(msg.get("content"))
@@ -38,10 +41,12 @@ def _task_text(ctx: MockContext) -> str:
 
 
 def _tool_messages(ctx: MockContext) -> List[str]:
+    """Return tool observation contents in order."""
     return [_text(m.get("content")) for m in ctx.messages if m.get("role") == "tool"]
 
 
 def _json(payload: str) -> Optional[Any]:
+    """Parse a tool observation payload as JSON, returning None on failure."""
     text = payload.strip()
     if "```" in text:
         text = text.split("```")[1]
@@ -54,6 +59,7 @@ def _json(payload: str) -> Optional[Any]:
 
 
 def _last_json(ctx: MockContext) -> Optional[Any]:
+    """Return the most recent parsed tool observation."""
     for raw in reversed(_tool_messages(ctx)):
         data = _json(raw)
         if data is not None:
@@ -62,12 +68,14 @@ def _last_json(ctx: MockContext) -> Optional[Any]:
 
 
 def _sentences(text: str, limit: int = 3) -> List[str]:
+    """Split text into the first N non-trivial sentences."""
     cleaned = re.sub(r"\s+", " ", text or "").strip()
     parts = [p.strip() for p in re.split(r"[。！？]", cleaned) if len(p.strip()) > 12]
     return parts[:limit]
 
 
 def _extract_topic(text: str) -> str:
+    """Extract a topic name from a prompt."""
     match = re.search(r"主题[:：]\s*(.+)", text)
     if match:
         return match.group(1).strip().splitlines()[0]
@@ -76,10 +84,12 @@ def _extract_topic(text: str) -> str:
 
 
 def _urls(text: str) -> List[str]:
+    """Extract URLs from text."""
     return [u.rstrip(".,);]") for u in re.findall(r"https?://[^\s\]\)]+", text or "")]
 
 
 def _strip_urls(text: str) -> str:
+    """Replace URLs with a reference note."""
     return re.sub(r"https?://[^\s\]\)]+", "（来源见参考列表）", text or "")
 
 
@@ -88,6 +98,7 @@ def _strip_urls(text: str) -> str:
 # ---------------------------------------------------------------------------
 
 def planner_handler(ctx: MockContext) -> LLMResponse:
+    """Planner handler."""
     text = _all_text(ctx)
     topic = _extract_topic(text)
     subquestions = fixtures.plan_for_topic(topic)
@@ -105,12 +116,14 @@ def planner_handler(ctx: MockContext) -> LLMResponse:
 # ---------------------------------------------------------------------------
 
 def _search_query(question: str) -> str:
+    """Internal helper: search query."""
     first = question.strip().splitlines()[0]
     first = re.sub(r"^(请|帮我|调研|分析)[:：]?", "", first).strip()
     return first[:120] or question[:120]
 
 
 def _finding_from_obs(question: str, observations: List[str]) -> str:
+    """Internal helper: finding from obs."""
     read_doc = None
     search_doc = None
     for raw in reversed(observations):
@@ -144,6 +157,7 @@ def _finding_from_obs(question: str, observations: List[str]) -> str:
 
 
 def searcher_handler(ctx: MockContext) -> LLMResponse:
+    """Searcher handler."""
     question = _task_text(ctx) or "该子问题"
     observations = _tool_messages(ctx)
     if ctx.purpose == "final" or any("LOOP DETECTED" in o for o in observations):
@@ -162,6 +176,7 @@ def searcher_handler(ctx: MockContext) -> LLMResponse:
 
 
 def solo_handler(ctx: MockContext) -> LLMResponse:
+    """Solo handler."""
     task = _task_text(ctx)
     observations = _tool_messages(ctx)
     topic = _extract_topic(task)
@@ -178,6 +193,7 @@ def solo_handler(ctx: MockContext) -> LLMResponse:
 
 
 def _solo_report(topic: str, observations: List[str]) -> str:
+    """Internal helper: solo report."""
     doc = None
     for raw in reversed(observations):
         data = _json(raw)
@@ -218,6 +234,7 @@ def _solo_report(topic: str, observations: List[str]) -> str:
 # ---------------------------------------------------------------------------
 
 def writer_handler(ctx: MockContext) -> LLMResponse:
+    """Writer handler."""
     prompt = _task_text(ctx)
     topic = _extract_topic(prompt)
     require_citation = "每个事实性结论后加 [S#]" in prompt
@@ -238,6 +255,7 @@ def writer_handler(ctx: MockContext) -> LLMResponse:
     ]
 
     def cite_for(conclusion: str, index: int) -> str:
+        """Cite for."""
         if not require_citation or not sources:
             return ""
         for url in _urls(conclusion):
@@ -247,6 +265,7 @@ def writer_handler(ctx: MockContext) -> LLMResponse:
         return f"[{sources[index % len(sources)]['id']}]"
 
     def clean(text: str) -> str:
+        """Clean."""
         return text if require_citation else _strip_urls(text)
 
     abstract_bits = []
@@ -303,11 +322,13 @@ def writer_handler(ctx: MockContext) -> LLMResponse:
 # ---------------------------------------------------------------------------
 
 def summarizer_handler(ctx: MockContext) -> LLMResponse:
+    """Summarizer handler."""
     text = re.sub(r"\s+", " ", _task_text(ctx)).strip()
     return mock_final("摘要：" + (text[:220] if text else "（无历史）"))
 
 
 def judge_handler(ctx: MockContext) -> LLMResponse:
+    """Judge handler."""
     return mock_final(
         json.dumps(
             {"coverage": 0.85, "relevance": 0.85, "citation_traceability": 0.85, "structure_completeness": 0.9},
@@ -321,6 +342,7 @@ def judge_handler(ctx: MockContext) -> LLMResponse:
 # ---------------------------------------------------------------------------
 
 def architect_handler(ctx: MockContext) -> LLMResponse:
+    """Architect handler."""
     observations = _tool_messages(ctx)
     if not observations:
         return mock_tool("inspect_schema")
@@ -330,11 +352,13 @@ def architect_handler(ctx: MockContext) -> LLMResponse:
 
 
 def _needs_fix(ctx: MockContext) -> bool:
+    """Internal helper: needs fix."""
     task = _task_text(ctx) + "\n" + _all_text(ctx)
     return ("审查意见" in task) or ("review" in task.lower()) or ("未通过" in task)
 
 
 def coder_handler(ctx: MockContext) -> LLMResponse:
+    """Coder handler."""
     observations = _tool_messages(ctx)
     if not observations:
         return mock_tool("read_file", path="design.md")
@@ -349,6 +373,7 @@ def coder_handler(ctx: MockContext) -> LLMResponse:
 
 
 def reviewer_handler(ctx: MockContext) -> LLMResponse:
+    """Reviewer handler."""
     observations = _tool_messages(ctx)
     if not observations:
         return mock_tool("read_file", path="solution.py")
@@ -372,6 +397,7 @@ def reviewer_handler(ctx: MockContext) -> LLMResponse:
 
 
 def tuner_handler(ctx: MockContext) -> LLMResponse:
+    """Tuner handler."""
     observations = _tool_messages(ctx)
     if not observations:
         return mock_tool("read_file", path="solution.py")
@@ -393,6 +419,7 @@ def tuner_handler(ctx: MockContext) -> LLMResponse:
 # ---------------------------------------------------------------------------
 
 def install_mock_handlers(llm: MockLLM) -> MockLLM:
+    """Install mock handlers."""
     llm.register("planner", planner_handler)
     for i in range(1, 9):
         llm.register(f"searcher_{i}", searcher_handler)

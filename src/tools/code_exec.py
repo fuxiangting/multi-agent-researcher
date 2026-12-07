@@ -95,10 +95,12 @@ sys.stdout.write(json.dumps({"stdout": buf.getvalue(), "error": error}, ensure_a
 
 
 class CodeValidationError(ValueError):
+    """Raised when generated Python fails the AST whitelist."""
     pass
 
 
 def validate_code(code: str, local_modules: Optional[set] = None) -> None:
+    """Validate inputs and raise on violations."""
     local_modules = local_modules or set()
     if len(code) > MAX_CODE_CHARS:
         raise CodeValidationError(f"code too long ({len(code)} > {MAX_CODE_CHARS} chars)")
@@ -125,6 +127,7 @@ def validate_code(code: str, local_modules: Optional[set] = None) -> None:
 
 
 def _run_code(code: str, timeout: float, max_chars: int, cwd: str) -> Dict[str, Any]:
+    """Internal helper: run code."""
     Path(cwd).mkdir(parents=True, exist_ok=True)
     local_modules = {p.stem for p in Path(cwd).glob("*.py")}
     try:
@@ -168,6 +171,7 @@ def _run_code(code: str, timeout: float, max_chars: int, cwd: str) -> Dict[str, 
 
 
 def make_code_exec_tool(timeout: float = 6.0, cwd: str = ".") -> Callable:
+    """Create code exec tool."""
     @tool(
         name="code_exec",
         description="在隔离子进程中执行受限 Python 代码并返回 stdout（cwd 为 workspace，可 import 已写入的模块）。",
@@ -176,6 +180,7 @@ def make_code_exec_tool(timeout: float = 6.0, cwd: str = ".") -> Callable:
         rate_limit=(10, 60),
     )
     async def code_exec(code: str) -> Dict[str, Any]:
+        """Execute restricted Python in an isolated subprocess."""
         return await asyncio.to_thread(_run_code, code, timeout, 8000, cwd)
 
     return code_exec

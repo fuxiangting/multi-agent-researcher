@@ -30,11 +30,13 @@ Condition = Callable[[Dict[str, Any]], bool]
 
 
 class GraphLoopError(RuntimeError):
+    """Raised when a graph node exceeds its visit limit."""
     pass
 
 
 @dataclass
 class GraphNode:
+    """One workflow node with retry/timeout/visit bounds."""
     name: str
     fn: NodeFn
     retries: int = 1
@@ -45,6 +47,7 @@ class GraphNode:
 
 @dataclass
 class GraphEdge:
+    """A directed edge with an optional state condition."""
     source: str
     target: Optional[str]
     condition: Optional[Condition] = None
@@ -52,6 +55,7 @@ class GraphEdge:
 
 
 class WorkflowGraph:
+    """Self-built workflow/loop graph with checkpoints and resume."""
     def __init__(
         self,
         name: str,
@@ -61,6 +65,7 @@ class WorkflowGraph:
         event_bus: Optional[EventBus] = None,
         run_id: str = "",
     ):
+        """Initialize WorkflowGraph."""
         self.name = name
         self.entry = entry
         self.nodes: Dict[str, GraphNode] = {}
@@ -79,6 +84,7 @@ class WorkflowGraph:
         max_visits: int = 8,
         description: str = "",
     ) -> "WorkflowGraph":
+        """Add node."""
         self.nodes[name] = GraphNode(name, fn, retries, timeout, max_visits, description)
         self.edges.setdefault(name, [])
         if self.entry is None:
@@ -93,10 +99,12 @@ class WorkflowGraph:
         condition: Optional[Condition] = None,
         label: str = "",
     ) -> "WorkflowGraph":
+        """Add edge."""
         self.edges.setdefault(source, []).append(GraphEdge(source, target, condition, label))
         return self
 
     def _next(self, node: str, state: Dict[str, Any]) -> Optional[str]:
+        """Internal helper: next."""
         for edge in self.edges.get(node, []):
             if edge.condition is None or edge.condition(state):
                 return edge.target
@@ -108,6 +116,7 @@ class WorkflowGraph:
         *,
         resume: bool = False,
     ) -> Dict[str, Any]:
+        """Execute the graph with checkpointing, loops and optional resume."""
         state: Dict[str, Any] = dict(initial_state or {})
         current = self.entry
         status = "running"
@@ -172,6 +181,7 @@ class WorkflowGraph:
         return state
 
     async def _execute(self, node: GraphNode, state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Internal helper: execute."""
         last_error: Optional[Exception] = None
         for attempt in range(node.retries + 1):
             try:
@@ -192,6 +202,7 @@ class WorkflowGraph:
         raise RuntimeError(f"node {node.name} failed: {last_error}")
 
     def mermaid(self) -> str:
+        """Mermaid."""
         lines = ["flowchart TD"]
         for name, node in self.nodes.items():
             label = node.description or name
@@ -206,5 +217,6 @@ class WorkflowGraph:
         return "\n".join(lines)
 
     def _emit(self, type_: str, **data: Any) -> None:
+        """Emit an event if an event bus is attached."""
         if self.event_bus:
             self.event_bus.emit(type_, agent=f"graph:{self.name}", **data)

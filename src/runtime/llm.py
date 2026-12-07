@@ -22,11 +22,13 @@ from ..utils.tokens import count_message_tokens, count_tokens
 
 @dataclass
 class ToolCall:
+    """One normalized tool call from the LLM."""
     name: str
     arguments: Dict[str, Any]
     id: str = field(default_factory=lambda: f"call_{uuid.uuid4().hex[:8]}")
 
     def to_openai(self) -> Dict[str, Any]:
+        """Convert to openai."""
         return {
             "id": self.id,
             "type": "function",
@@ -34,11 +36,13 @@ class ToolCall:
         }
 
     def to_dict(self) -> Dict[str, Any]:
+        """Convert to dict."""
         return {"id": self.id, "name": self.name, "arguments": self.arguments}
 
 
 @dataclass
 class LLMResponse:
+    """Normalized LLM response, usage, provider and tier metadata."""
     content: str = ""
     tool_calls: List[ToolCall] = field(default_factory=list)
     prompt_tokens: int = 0
@@ -52,14 +56,17 @@ class LLMResponse:
 
     @property
     def total_tokens(self) -> int:
+        """Return prompt plus completion tokens."""
         return self.prompt_tokens + self.completion_tokens
 
     @property
     def wants_tool(self) -> bool:
+        """Return whether the response contains tool calls."""
         return bool(self.tool_calls)
 
 
 class LLMClient(ABC):
+    """Abstract async chat-completion client."""
     @abstractmethod
     async def chat(
         self,
@@ -72,13 +79,16 @@ class LLMClient(ABC):
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
         tier: Optional[str] = None,
-    ) -> LLMResponse: ...
+    ) -> LLMResponse:
+        """Send a chat completion request and return a normalized response."""
+        ...
 
 
 class OpenAILLM(LLMClient):
     """Async OpenAI-compatible chat-completions client."""
 
     def __init__(self, settings: LLMSettings):
+        """Initialize OpenAILLM."""
         from openai import AsyncOpenAI
 
         self.settings = settings
@@ -101,6 +111,7 @@ class OpenAILLM(LLMClient):
         max_tokens: Optional[int] = None,
         tier: Optional[str] = None,
     ) -> LLMResponse:
+        """Send a chat completion to an OpenAI-compatible endpoint."""
         model = model or self.settings.model
         started = time.perf_counter()
         clean_messages = []
@@ -163,6 +174,7 @@ class OpenAILLM(LLMClient):
 
 @dataclass
 class MockContext:
+    """Context passed to deterministic mock LLM handlers."""
     agent: str
     purpose: str
     messages: List[Dict[str, Any]]
@@ -172,6 +184,7 @@ class MockContext:
 
     @property
     def last_user(self) -> str:
+        """Return the last user message content."""
         for msg in reversed(self.messages):
             if msg.get("role") == "user":
                 return str(msg.get("content", ""))
@@ -185,15 +198,18 @@ class MockLLM(LLMClient):
     """Deterministic, scriptable LLM used by the offline demo and tests."""
 
     def __init__(self, settings: LLMSettings):
+        """Initialize MockLLM."""
         self.settings = settings
         self.handlers: Dict[str, MockHandler] = {}
         self._default: Optional[MockHandler] = None
         self.calls: List[Dict[str, Any]] = []
 
     def register(self, agent: str, handler: MockHandler) -> None:
+        """Register register."""
         self.handlers[agent] = handler
 
     def set_default(self, handler: MockHandler) -> None:
+        """Set default."""
         self._default = handler
 
     async def chat(
@@ -208,6 +224,7 @@ class MockLLM(LLMClient):
         max_tokens: Optional[int] = None,
         tier: Optional[str] = None,
     ) -> LLMResponse:
+        """Return a deterministic mock response for offline tests."""
         started = time.perf_counter()
         ctx = MockContext(
             agent=agent,
@@ -251,6 +268,7 @@ class RoutingLLM(LLMClient):
     """
 
     def __init__(self, default: LLMClient, clients: Dict[str, LLMClient], settings: LLMSettings):
+        """Initialize RoutingLLM."""
         self.default = default
         self.clients = clients
         self.settings = settings
@@ -267,6 +285,7 @@ class RoutingLLM(LLMClient):
         max_tokens: Optional[int] = None,
         tier: Optional[str] = None,
     ) -> LLMResponse:
+        """Dispatch the call to the provider configured for the tier."""
         client = self.clients.get(tier or "", self.default)
         if model is None:
             model = self.settings.model_for_tier(
@@ -288,6 +307,7 @@ class RoutingLLM(LLMClient):
 
 
 def _tier_settings(base: LLMSettings, cfg) -> LLMSettings:
+    """Internal helper: tier settings."""
     clone = copy.copy(base)
     clone.provider = cfg.provider or base.provider
     clone.base_url = cfg.base_url or base.base_url
@@ -302,6 +322,7 @@ def _tier_settings(base: LLMSettings, cfg) -> LLMSettings:
 
 
 def build_llm(settings: Settings) -> LLMClient:
+    """Build llm."""
     if settings.offline:
         return MockLLM(settings.llm)
     tier_clients: Dict[str, LLMClient] = {}
@@ -338,8 +359,10 @@ def build_llm(settings: Settings) -> LLMClient:
 
 
 def mock_final(content: str) -> LLMResponse:
+    """Mock final."""
     return LLMResponse(content=content)
 
 
 def mock_tool(name: str, **arguments: Any) -> LLMResponse:
+    """Mock tool."""
     return LLMResponse(content=f"(mock) call {name}", tool_calls=[ToolCall(name=name, arguments=arguments)])

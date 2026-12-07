@@ -7,6 +7,7 @@ from src.config import PROJECT_ROOT, _load_dotenv, load_settings
 
 
 def test_dotenv_loader(tmp_path, monkeypatch):
+    """Test dotenv loader."""
     monkeypatch.delenv("MA_TEST_KEY", raising=False)
     monkeypatch.delenv("MA_TEST_KEY2", raising=False)
     path = tmp_path / ".env"
@@ -24,6 +25,7 @@ def test_dotenv_loader(tmp_path, monkeypatch):
 
 
 def test_dotenv_does_not_override_shell_env(tmp_path, monkeypatch):
+    """Test dotenv does not override shell env."""
     monkeypatch.setenv("MA_TEST_KEY", "from-shell")
     path = tmp_path / ".env"
     path.write_text("MA_TEST_KEY=from-file\n", encoding="utf-8")
@@ -32,6 +34,7 @@ def test_dotenv_does_not_override_shell_env(tmp_path, monkeypatch):
 
 
 def test_free_profile_parses():
+    """Test free profile parses."""
     profile = PROJECT_ROOT / "config.free.yaml"
     if not profile.exists():
         return
@@ -46,6 +49,7 @@ def test_free_profile_parses():
 
 
 def test_siliconflow_profile_parses():
+    """Test siliconflow profile parses."""
     profile = PROJECT_ROOT / "config.siliconflow.yaml"
     if not profile.exists():
         return

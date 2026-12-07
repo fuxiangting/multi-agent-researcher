@@ -45,9 +45,11 @@ except Exception:  # pragma: no cover
 # ---------------------------------------------------------------------------
 
 class Embedder:
+    """Abstract text embedding interface."""
     dim: int
 
     async def embed(self, texts: List[str]) -> List[List[float]]:
+        """Embed."""
         raise NotImplementedError
 
 
@@ -62,9 +64,11 @@ class LocalHashEmbedding(Embedder):
     _TOKEN_RE = re.compile(r"[A-Za-z0-9_]+|[一-鿿]")
 
     def __init__(self, dim: int = 256):
+        """Initialize LocalHashEmbedding."""
         self.dim = dim
 
     def _tokens(self, text: str) -> List[str]:
+        """Tokenize ASCII words, CJK characters and CJK bigrams."""
         tokens = [t.lower() for t in self._TOKEN_RE.findall(text)]
         # add CJK bigrams to capture a little word order
         cjk = [t for t in tokens if len(t) == 1 and "一" <= t <= "鿿"]
@@ -72,6 +76,7 @@ class LocalHashEmbedding(Embedder):
         return tokens + bigrams
 
     def _embed_one(self, text: str) -> List[float]:
+        """Hash one text into a normalized local vector."""
         vec = np.zeros(self.dim, dtype=np.float32)
         for token in self._tokens(text):
             digest = hashlib.md5(token.encode("utf-8")).digest()
@@ -84,11 +89,14 @@ class LocalHashEmbedding(Embedder):
         return vec.tolist()
 
     async def embed(self, texts: List[str]) -> List[List[float]]:
+        """Hash texts into fixed-dimensional normalized vectors."""
         return [self._embed_one(t) for t in texts]
 
 
 class OpenAIEmbedding(Embedder):
+    """OpenAI-compatible embedding client (SiliconFlow/Jina/OpenAI)."""
     def __init__(self, settings, api_key: str, base_url: str, model: str, dim: int = 1536):
+        """Initialize OpenAIEmbedding."""
         from openai import AsyncOpenAI
 
         self._client = AsyncOpenAI(api_key=api_key, base_url=base_url)
@@ -97,6 +105,7 @@ class OpenAIEmbedding(Embedder):
         self.send_dimensions = bool(getattr(settings.embedding, "send_dimensions", False))
 
     async def embed(self, texts: List[str]) -> List[List[float]]:
+        """Call the embedding endpoint and return normalized vectors."""
         kwargs: Dict[str, Any] = {"model": self.model, "input": texts}
         if self.send_dimensions and self.dim:
             kwargs["dimensions"] = int(self.dim)
@@ -107,6 +116,7 @@ class OpenAIEmbedding(Embedder):
 
 
 def build_embedder(settings) -> Embedder:
+    """Build embedder."""
     if settings.offline or settings.embedding.provider == "local":
         return LocalHashEmbedding(settings.memory.embedding_dim)
     if settings.embedding.provider == "auto" and settings.llm.provider in ("deepseek", "zhipu"):
@@ -140,6 +150,7 @@ def build_embedder(settings) -> Embedder:
 
 @dataclass
 class MemoryRecord:
+    """One stored memory item with an id and metadata."""
     memory_id: str
     role: str
     content: str
@@ -148,6 +159,7 @@ class MemoryRecord:
     metadata: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
+        """Convert to dict."""
         return {
             "memory_id": self.memory_id,
             "role": self.role,
@@ -159,6 +171,7 @@ class MemoryRecord:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "MemoryRecord":
+        """Build from dict."""
         return cls(**data)
 
 
@@ -166,6 +179,7 @@ class LongTermMemory:
     """FAISS-backed episodic store."""
 
     def __init__(self, embedder: Embedder, path: Optional[str] = None):
+        """Initialize LongTermMemory."""
         self.embedder = embedder
         self.path = Path(path) if path else None
         self.records: Dict[str, MemoryRecord] = {}
@@ -177,9 +191,11 @@ class LongTermMemory:
 
     @property
     def size(self) -> int:
+        """Size."""
         return len(self.records)
 
     def _ensure_index(self, dim: int) -> None:
+        """Create or resize the FAISS index for a vector dimension."""
         if self._index is not None and self._dim == dim:
             return
         self._dim = dim
@@ -189,6 +205,7 @@ class LongTermMemory:
             self._index = None
 
     async def add(self, records: List[MemoryRecord]) -> int:
+        """Embed and store records in the FAISS index."""
         if not records:
             return 0
         vectors = await self.embedder.embed([r.content for r in records])
@@ -205,6 +222,7 @@ class LongTermMemory:
         return len(records)
 
     async def search(self, query: str, k: int = 3) -> List[Tuple[MemoryRecord, float]]:
+        """Embed the query and return the top-k FAISS hits."""
         if not self.records or not query:
             return []
         vector = np.asarray(await self.embedder.embed([query]), dtype=np.float32)
@@ -231,6 +249,7 @@ class LongTermMemory:
 
     # ---------------------------------------------------------- persistence
     def save(self) -> None:
+        """Persist data."""
         if not self.path:
             return
         self.path.mkdir(parents=True, exist_ok=True)
@@ -242,6 +261,7 @@ class LongTermMemory:
             json.dump({"ids": self._ids, "dim": self._dim}, f)
 
     def load(self) -> None:
+        """Load persisted data."""
         if not self.path or not self.path.exists():
             return
         records_file = self.path / "records.json"
@@ -268,6 +288,7 @@ class LongTermMemory:
 # ---------------------------------------------------------------------------
 
 def extractive_summary(messages: List[Dict[str, Any]], max_chars: int = 600) -> str:
+    """Extractive summary."""
     parts: List[str] = []
     for msg in messages:
         content = str(msg.get("content", "")).strip().replace("\n", " ")
@@ -282,11 +303,14 @@ def extractive_summary(messages: List[Dict[str, Any]], max_chars: int = 600) -> 
 
 
 class LLMSummarizer:
+    """LLM-backed context compressor with an extractive fallback."""
     def __init__(self, llm, model: str = "gpt-4o-mini"):
+        """Initialize LLMSummarizer."""
         self.llm = llm
         self.model = model
 
     async def __call__(self, messages: List[Dict[str, Any]]) -> str:
+        """Execute the callable."""
         transcript = extractive_summary(messages, max_chars=2400)
         response = await self.llm.chat(
             [
@@ -315,6 +339,7 @@ class LLMSummarizer:
 
 @dataclass
 class CompactionResult:
+    """Statistics for one memory compaction pass."""
     compacted: bool
     removed_messages: int
     summary: str = ""
@@ -327,6 +352,7 @@ class CompactionResult:
 
 
 class LayeredMemory:
+    """Three-level memory: short-term, semantic summaries and FAISS long-term."""
     def __init__(
         self,
         settings: MemorySettings,
@@ -339,6 +365,7 @@ class LayeredMemory:
         long_term_path: Optional[str] = None,
         agent: str = "",
     ):
+        """Initialize LayeredMemory."""
         self.settings = settings
         self.embedder = embedder
         self.system_prompt = system_prompt
@@ -352,6 +379,7 @@ class LayeredMemory:
 
     # ----------------------------------------------------------- basic ops
     def append(self, role: str, content: str, **extra: Any) -> Dict[str, Any]:
+        """Append."""
         message: Dict[str, Any] = {
             "role": role,
             "content": content,
@@ -362,20 +390,24 @@ class LayeredMemory:
         return message
 
     def append_message(self, message: Dict[str, Any]) -> Dict[str, Any]:
+        """Append message."""
         message.setdefault("_memory_id", f"mem_{uuid.uuid4().hex[:10]}")
         self.short_term.append(message)
         return message
 
     def tokens(self, messages: Optional[List[Dict[str, Any]]] = None) -> int:
+        """Tokens."""
         messages = self.short_term if messages is None else messages
         return count_message_tokens(messages, self.model)
 
     def _semantic_tokens(self) -> int:
+        """Count tokens in the semantic summary layer."""
         return sum(count_tokens(item["content"], self.model) + 8 for item in self.semantic)
 
     # --------------------------------------------------------- compaction
     @staticmethod
     def _groups(messages: List[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
+        """Group messages so tool_calls and tool results are never split."""
         groups: List[List[Dict[str, Any]]] = []
         i = 0
         while i < len(messages):
@@ -390,6 +422,7 @@ class LayeredMemory:
         return groups
 
     async def compact(self, reason: str = "auto") -> CompactionResult:
+        """Compress middle history into a semantic summary and FAISS long-term vectors."""
         tokens_before = self.tokens() + self._semantic_tokens()
         short_tokens = self.tokens()
         if short_tokens <= self.settings.short_term_tokens and tokens_before <= self.settings.context_tokens:
@@ -500,6 +533,7 @@ class LayeredMemory:
         return result
 
     async def _summarize(self, messages: List[Dict[str, Any]]) -> str:
+        """Summarize a batch of old messages."""
         result = self.summary_fn(messages)
         if asyncio.iscoroutine(result):
             result = await result
@@ -507,6 +541,7 @@ class LayeredMemory:
 
     # -------------------------------------------------------------- context
     async def recall(self, query: str, k: Optional[int] = None) -> List[Tuple[MemoryRecord, float]]:
+        """Embed the query and retrieve relevant long-term memory."""
         hits = await self.long_term.search(query, k or self.settings.long_term_top_k)
         if hits:
             self._emit(
@@ -517,6 +552,7 @@ class LayeredMemory:
         return hits
 
     def get_messages(self, *, recall_note: str = "") -> List[Dict[str, Any]]:
+        """Build the LLM context under the hard token budget."""
         messages: List[Dict[str, Any]] = []
         if self.system_prompt:
             messages.append({"role": "system", "content": self.system_prompt})
@@ -548,6 +584,7 @@ class LayeredMemory:
 
     # -------------------------------------------------------------- reports
     def snapshot(self) -> Dict[str, Any]:
+        """Return a point-in-time metrics/health snapshot."""
         return {
             "agent": self.agent,
             "short_term_messages": len(self.short_term),
@@ -559,12 +596,15 @@ class LayeredMemory:
         }
 
     def summary_preview(self, limit: int = 3) -> List[str]:
+        """Summary preview."""
         return [item["content"][:160] for item in self.semantic[-limit:]]
 
     def clear(self) -> None:
+        """Clear stored state."""
         self.short_term.clear()
         self.semantic.clear()
 
     def _emit(self, type_: str, **data: Any) -> None:
+        """Emit an event if an event bus is attached."""
         if self.event_bus:
             self.event_bus.emit(type_, agent=self.agent, **data)

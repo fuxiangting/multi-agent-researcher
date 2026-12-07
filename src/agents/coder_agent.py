@@ -14,7 +14,9 @@ from ..tools.sqlite_db import make_sqlite_tools
 
 
 class CoderAgent(BaseAgent):
+    """Implements the design, writes solution.py and runs smoke tests."""
     def __init__(self, settings: Settings, llm: LLMClient, event_bus: EventBus, *, run_id: str = ""):
+        """Initialize CoderAgent."""
         config = AgentConfig(
             name="coder",
             role="编码工程师",
@@ -27,6 +29,7 @@ class CoderAgent(BaseAgent):
         super().__init__(config, settings, llm, event_bus, run_id=run_id)
 
     def system_prompt(self) -> str:
+        """Build the role-specific system prompt for this agent."""
         return (
             "你是编码工程师。先读 design.md，再写 solution.py，最后用 code_exec 运行自测。"
             "代码必须可运行、有输入校验、错误处理；不要依赖未授权的 import。"
@@ -34,6 +37,7 @@ class CoderAgent(BaseAgent):
         )
 
     def _register_tools(self) -> None:
+        """Register the tools this agent is allowed to use."""
         workspace = str(Path(self.settings.harness.output_dir) / "workspace")
         self.add_tool(make_code_exec_tool(cwd=workspace))
         for tool_fn in make_file_tools(self.settings):

@@ -42,6 +42,7 @@ logger = get_logger("Agent")
 
 @dataclass
 class AgentConfig:
+    """Configuration for a single agent."""
     name: str
     role: str
     goal: str
@@ -55,6 +56,7 @@ class AgentConfig:
 
 @dataclass
 class AgentRunResult:
+    """Result of one ReAct run, including sources and guard flags."""
     output: str
     steps: int
     tokens: int
@@ -70,6 +72,7 @@ class AgentRunResult:
     trace: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_payload(self, task_id: str = "") -> Dict[str, Any]:
+        """Convert to payload."""
         return {
             "task_id": task_id,
             "result": self.output,
@@ -89,6 +92,7 @@ class AgentRunResult:
 
 
 class BaseAgent(ABC):
+    """Agent base class: memory, tool registry, ReAct loop and deterministic guards."""
     def __init__(
         self,
         config: AgentConfig,
@@ -99,6 +103,7 @@ class BaseAgent(ABC):
         run_id: str = "",
         embedder: Optional[Embedder] = None,
     ):
+        """Initialize BaseAgent."""
         self.config = config
         self.name = config.name
         self.settings = settings
@@ -137,6 +142,7 @@ class BaseAgent(ABC):
 
     # ------------------------------------------------------------- interface
     def system_prompt(self) -> str:
+        """Build the role-specific system prompt for this agent."""
         lessons = ""
         if getattr(self.settings, "lessons", None):
             lessons = "\n历史经验（来自自进化）：\n" + "\n".join(f"- {x}" for x in self.settings.lessons[-6:])
@@ -153,6 +159,7 @@ class BaseAgent(ABC):
         """Subclass registers its tools with ``self.add_tool``."""
 
     def add_tool(self, func) -> None:
+        """Add tool."""
         spec = getattr(func, "_tool_spec", None)
         if spec is None:
             raise ValueError(f"{func!r} is not decorated with @tool")
@@ -160,6 +167,7 @@ class BaseAgent(ABC):
 
     # ------------------------------------------------------------- messaging
     async def handle_message(self, message: A2AMessage) -> Optional[A2AMessage]:
+        """Handle an A2A message and return a correlated reply."""
         if message.msg_type == MessageType.TASK_DISPATCH:
             payload = message.payload
             task = payload.get("task") or payload.get("question") or ""
@@ -190,6 +198,7 @@ class BaseAgent(ABC):
         model: Optional[str] = None,
         tier: Optional[str] = None,
     ) -> AgentRunResult:
+        """Run the ReAct loop with max-step, repeat-pattern and token-budget guards."""
         started = time.perf_counter()
         max_steps = max_steps or self.config.max_steps
         route = self.model_router.classify(task, "react")
@@ -385,6 +394,7 @@ class BaseAgent(ABC):
         model: Optional[str] = None,
         tier: Optional[str] = None,
     ) -> LLMResponse:
+        """Call the LLM and emit an llm_call trace event."""
         tools = self.tools.schemas(self.name) if with_tools else None
         response = await self.llm.chat(
             messages,
@@ -419,6 +429,7 @@ class BaseAgent(ABC):
         model: Optional[str] = None,
         tier: Optional[str] = None,
     ) -> str:
+        """Force a no-tool final answer when a guard triggers."""
         self.event_bus.emit("forced_final", agent=self.name, reason=reason)
         messages = list(messages)
         messages.append(
@@ -439,6 +450,7 @@ class BaseAgent(ABC):
 
     # -------------------------------------------------------------- sources
     def _collect_sources(self, tool_name: str, output: str) -> None:
+        """Collect read/structured sources from a tool observation."""
         data = None
         try:
             data = json.loads(output)
@@ -463,6 +475,7 @@ class BaseAgent(ABC):
 
     @staticmethod
     def _canonical(args: Dict[str, Any]) -> str:
+        """Canonicalize tool arguments for repeat detection."""
         try:
             return json.dumps(args, sort_keys=True, ensure_ascii=False, default=str)
         except Exception:
@@ -470,6 +483,7 @@ class BaseAgent(ABC):
 
     @staticmethod
     def _estimate_confidence(text: str) -> float:
+        """Estimate confidence from the final answer text."""
         match = re.search(r"置信度[:：]\s*(0?\.\d+|1(?:\.0+)?|[01])", text)
         if match:
             try:
@@ -482,7 +496,9 @@ class BaseAgent(ABC):
         return 0.72
 
     def memory_snapshot(self) -> Dict[str, Any]:
+        """Memory snapshot."""
         return self.memory.snapshot()
 
     def tool_names(self) -> List[str]:
+        """Tool names."""
         return self.tools.names()

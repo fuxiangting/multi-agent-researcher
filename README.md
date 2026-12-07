@@ -3,6 +3,8 @@
 > 从零实现的多智能体调研系统，补齐 Harness 工程、多级记忆、A2A、工作流/Loop Graph、自进化与稳定性治理。
 >
 > 目标不是“再写一个 Agent demo”，而是把 `bigtech-deep-interview` 里对 **Multi-Agent 调研系统** 的技术描述逐项落到可运行代码，并给出可演示、可评测、可恢复、可进化的工程实现。
+>
+> 完整算法/设计/调用时机见 [docs/design.md](docs/design.md)；全函数签名与 docstring 索引见 [docs/function_reference.md](docs/function_reference.md)。
 
 ---
 
@@ -500,8 +502,10 @@ multi-agent-researcher/
 │   │   └── monitor.py          # 健康快照
 │   ├── evaluation/             # 五件套评测 / heuristic+LLM judge
 │   └── demo/                   # fixtures / mocks / scenarios
-├── tests/                      # 39 个确定性测试
+├── tests/                      # 41 个确定性测试
 ├── docs/
+│   ├── design.md               # 完整算法、调用时机与设计思路
+│   ├── function_reference.md   # 自动生成的全函数签名/docstring 索引
 │   ├── architecture.md         # 架构设计
 │   └── interview.md            # 面试讲解与追问
 ├── config.yaml                 # 默认 DeepSeek 配置
@@ -536,7 +540,7 @@ pytest
 - GitHub/arXiv 解析与离线域名过滤；
 - 离线研究链路与软件协作链端到端。
 
-当前结果：`40 passed`。
+当前结果：`41 passed`。
 
 ---
 

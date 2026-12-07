@@ -24,6 +24,7 @@ logger = get_logger("LangGraphBackend")
 
 
 class SoftwareState(TypedDict, total=False):
+    """Data model for SoftwareState."""
     requirement: str
     iteration: int
     max_loops: int
@@ -37,6 +38,7 @@ class SoftwareState(TypedDict, total=False):
 
 
 def build_software_graph(settings: Settings, llm: LLMClient, event_bus: EventBus, run_id: str):
+    """Build software graph."""
     try:
         from langgraph.checkpoint.memory import MemorySaver
         from langgraph.graph import END, StateGraph
@@ -57,9 +59,11 @@ def build_software_graph(settings: Settings, llm: LLMClient, event_bus: EventBus
     max_loops = settings.harness.max_loop_iterations
 
     def append(state: SoftwareState, node: str) -> list:
+        """Append."""
         return list(state.get("history", [])) + [{"node": node, "ts": time.time(), "orchestrator": "langgraph"}]
 
     async def architect_node(state: SoftwareState) -> Dict[str, Any]:
+        """Architect node."""
         task = (
             f"需求：{state.get('requirement', '')}\n"
             "请先 inspect_schema 了解业务库，再把设计与验收标准写入 design.md。"
@@ -68,6 +72,7 @@ def build_software_graph(settings: Settings, llm: LLMClient, event_bus: EventBus
         return {"design_output": run.output, "history": append(state, "architect")}
 
     async def coder_node(state: SoftwareState) -> Dict[str, Any]:
+        """Coder node."""
         iteration = int(state.get("iteration", 0)) + 1
         issues = state.get("review_issues") or []
         suffix = ""
@@ -85,6 +90,7 @@ def build_software_graph(settings: Settings, llm: LLMClient, event_bus: EventBus
         }
 
     async def review_node(state: SoftwareState) -> Dict[str, Any]:
+        """Review node."""
         task = (
             "请审查 workspace 中的 solution.py 是否符合 design.md 与验收标准。"
             "运行边界测试，最后输出 JSON 判决。"
@@ -100,6 +106,7 @@ def build_software_graph(settings: Settings, llm: LLMClient, event_bus: EventBus
         }
 
     async def tuner_node(state: SoftwareState) -> Dict[str, Any]:
+        """Tuner node."""
         task = (
             "请根据 design.md 与 review 意见优化实现，写出 solution_optimized.py，"
             "并用 code_exec 复跑测试。"
@@ -108,6 +115,7 @@ def build_software_graph(settings: Settings, llm: LLMClient, event_bus: EventBus
         return {"tuner_output": run.output, "history": append(state, "tuner")}
 
     def route_review(state: SoftwareState) -> str:
+        """Route review."""
         if state.get("verdict", {}).get("pass", False):
             return "tuner"
         if int(state.get("iteration", 1)) < int(state.get("max_loops", max_loops)):
@@ -134,6 +142,7 @@ async def run_software_langgraph(
     run_id: str,
     requirement: str,
 ) -> Dict[str, Any]:
+    """Run software langgraph."""
     app = build_software_graph(settings, llm, event_bus, run_id)
     initial: SoftwareState = {
         "requirement": requirement,

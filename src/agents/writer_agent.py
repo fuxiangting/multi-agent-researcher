@@ -19,7 +19,9 @@ logger = get_logger("WriterAgent")
 
 
 class WriterAgent(BaseAgent):
+    """Composes a cited report from findings and sources."""
     def __init__(self, settings: Settings, llm: LLMClient, event_bus: EventBus, *, run_id: str = ""):
+        """Initialize WriterAgent."""
         config = AgentConfig(
             name="writer",
             role="技术写作专家",
@@ -32,6 +34,7 @@ class WriterAgent(BaseAgent):
         super().__init__(config, settings, llm, event_bus, run_id=run_id)
 
     def system_prompt(self) -> str:
+        """Build the role-specific system prompt for this agent."""
         if self.settings.harness.require_citation:
             citation_rule = (
                 "每个事实性结论必须带 [S#] 引用，编号只能来自给定 sources；"
@@ -47,11 +50,13 @@ class WriterAgent(BaseAgent):
         )
 
     def _register_tools(self) -> None:
+        """Register the tools this agent is allowed to use."""
         for verify_tool in make_verify_tools():
             self.add_tool(verify_tool)
 
         @tool(name="save_report", description="保存报告到 reports 目录。", category="write", dangerous=True)
         async def save_report(filename: str, content: str) -> Dict[str, Any]:
+            """Persist report."""
             safe = "".join(ch for ch in filename if ch.isalnum() or ch in "-_")[:60] or "report"
             path = Path(self.settings.harness.output_dir) / "reports" / f"{safe}.md"
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -61,6 +66,7 @@ class WriterAgent(BaseAgent):
         self.add_tool(save_report)
 
     async def compose(self, writer_input: Dict[str, Any], *, repair: bool = False) -> str:
+        """Compose the final report from findings and sources."""
         topic = writer_input.get("topic", "")
         sources = writer_input.get("sources", [])
         findings = writer_input.get("findings", [])

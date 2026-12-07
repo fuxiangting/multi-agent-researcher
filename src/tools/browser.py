@@ -20,6 +20,7 @@ logger = get_logger("BrowserTool")
 
 
 async def _playwright_extract(url: str, max_chars: int) -> Dict[str, Any]:
+    """Open a page with Playwright and extract its text."""
     try:
         from playwright.async_api import async_playwright
     except Exception as exc:  # noqa: BLE001
@@ -45,6 +46,7 @@ async def _playwright_extract(url: str, max_chars: int) -> Dict[str, Any]:
 
 
 def make_browser_tools(settings: Settings) -> list[Callable]:
+    """Create browser tools."""
     @tool(
         name="browser_open",
         description="用无头浏览器打开页面并返回页面标题/正文；离线模式读取内置页面。",
@@ -52,6 +54,7 @@ def make_browser_tools(settings: Settings) -> list[Callable]:
         rate_limit=(10, 60),
     )
     async def browser_open(url: str, max_chars: int = 3000) -> Dict[str, Any]:
+        """Open a page in a headless browser and return its text."""
         max_chars = max(200, min(8000, int(max_chars)))
         if settings.offline:
             from ..demo.fixtures import lookup_url
@@ -77,6 +80,7 @@ def make_browser_tools(settings: Settings) -> list[Callable]:
         rate_limit=(10, 60),
     )
     async def browser_extract(url: str, selector: str = "body", max_chars: int = 3000) -> Dict[str, Any]:
+        """Extract text from a page selector with Playwright."""
         if settings.offline:
             return await browser_open(url, max_chars)
         if not is_public_url(url):

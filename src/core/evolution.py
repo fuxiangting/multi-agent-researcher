@@ -26,6 +26,7 @@ logger = get_logger("Evolution")
 
 @dataclass
 class Playbook:
+    """Versioned self-evolution policy."""
     version: int = 0
     workers: int = 1
     plan_angles: int = 2
@@ -40,16 +41,19 @@ class Playbook:
     created_at: float = field(default_factory=time.time)
 
     def to_dict(self) -> Dict[str, Any]:
+        """Convert to dict."""
         return asdict(self)
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "Playbook":
+        """Build from dict."""
         allowed = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
         return cls(**{k: v for k, v in data.items() if k in allowed})
 
 
 @dataclass
 class EvolutionAction:
+    """One diagnosed policy change."""
     key: str
     value: Any
     reason: str
@@ -71,11 +75,14 @@ def apply_playbook(settings, playbook: Playbook):
 
 
 class PlaybookStore:
+    """Persists the current playbook and its history."""
     def __init__(self, path: str):
+        """Initialize PlaybookStore."""
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
     def load(self) -> Optional[Playbook]:
+        """Load persisted data."""
         if not self.path.exists():
             return None
         try:
@@ -87,9 +94,11 @@ class PlaybookStore:
             return None
 
     def load_or_create(self) -> Playbook:
+        """Load or create."""
         return self.load() or Playbook(changelog=["initial baseline"])
 
     def save(self, playbook: Playbook, *, promoted: bool = False, reason: str = "") -> None:
+        """Persist data."""
         history = []
         if self.path.exists():
             try:
@@ -110,11 +119,14 @@ class PlaybookStore:
 
 
 class SelfEvolutionEngine:
+    """Diagnose -> propose -> A/B -> promote/reject."""
     def __init__(self, store: Optional[PlaybookStore] = None):
+        """Initialize SelfEvolutionEngine."""
         self.store = store
 
     # ------------------------------------------------------------- diagnosis
     def diagnose(self, reports: List[Dict[str, Any]]) -> List[EvolutionAction]:
+        """Turn evaluation metrics into policy actions."""
         if not reports:
             return []
         n = len(reports)
@@ -203,6 +215,7 @@ class SelfEvolutionEngine:
 
     # -------------------------------------------------------------- proposal
     def propose(self, current: Playbook, actions: List[EvolutionAction]) -> Playbook:
+        """Create a candidate playbook from diagnosed actions."""
         candidate = Playbook.from_dict(current.to_dict())
         candidate.version = current.version + 1
         candidate.parent = current.version
@@ -229,7 +242,9 @@ class SelfEvolutionEngine:
         min_delta: float = 0.02,
         max_cost_increase: float = 0.35,
     ) -> Dict[str, Any]:
+        """Compare current/candidate reports with score and cost guardrails."""
         def score(reports: List[Dict[str, Any]]) -> Tuple[float, float, float]:
+            """Score."""
             n = max(1, len(reports))
             success = sum(1 for r in reports if r.get("success")) / n
             quality = sum(float(r.get("quality", {}).get("score", 0)) for r in reports) / n
@@ -257,10 +272,12 @@ class SelfEvolutionEngine:
         }
 
     def promote(self, candidate: Playbook, reason: str) -> None:
+        """Promote."""
         if self.store:
             self.store.save(candidate, promoted=True, reason=reason)
 
     def reject(self, current: Playbook, candidate: Playbook, reason: str) -> None:
+        """Reject."""
         if self.store:
             # persist history but keep the current playbook as active
             self.store.save(current, promoted=False, reason=f"rejected v{candidate.version}: {reason}")

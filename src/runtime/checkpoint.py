@@ -10,7 +10,9 @@ from typing import Any, Dict, List, Optional
 
 
 class Checkpointer:
+    """SQLite + JSON persistence for runs and checkpoints."""
     def __init__(self, path: str):
+        """Initialize Checkpointer."""
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(str(self.path), check_same_thread=False)
@@ -36,6 +38,7 @@ class Checkpointer:
         state: Optional[Dict[str, Any]] = None,
         result: Optional[Dict[str, Any]] = None,
     ) -> None:
+        """Persist run."""
         now = time.time()
         state_json = json.dumps(state or {}, ensure_ascii=False, default=str)
         result_json = json.dumps(result or {}, ensure_ascii=False, default=str)
@@ -54,6 +57,7 @@ class Checkpointer:
         self._snapshot(run_id, {"status": status, "state": state, "result": result})
 
     def get_run(self, run_id: str) -> Optional[Dict[str, Any]]:
+        """Return run."""
         row = self._db.execute(
             "SELECT run_id, kind, status, created_at, updated_at, state_json, result_json "
             "FROM runs WHERE run_id=?",
@@ -72,6 +76,7 @@ class Checkpointer:
         }
 
     def list_runs(self, limit: int = 20) -> List[Dict[str, Any]]:
+        """List runs."""
         rows = self._db.execute(
             "SELECT run_id, kind, status, updated_at FROM runs ORDER BY updated_at DESC LIMIT ?",
             (limit,),
@@ -90,6 +95,7 @@ class Checkpointer:
         status: str,
         state: Dict[str, Any],
     ) -> int:
+        """Persist a node checkpoint for crash recovery."""
         now = time.time()
         cur = self._db.execute(
             "INSERT INTO checkpoints (run_id,node,next_node,status,state_json,created_at) "
@@ -106,6 +112,7 @@ class Checkpointer:
         return int(cur.lastrowid)
 
     def latest(self, run_id: str) -> Optional[Dict[str, Any]]:
+        """Latest."""
         row = self._db.execute(
             "SELECT node,next_node,status,state_json,created_at FROM checkpoints "
             "WHERE run_id=? ORDER BY id DESC LIMIT 1",
@@ -122,6 +129,7 @@ class Checkpointer:
         }
 
     def history(self, run_id: str) -> List[Dict[str, Any]]:
+        """History."""
         rows = self._db.execute(
             "SELECT node,next_node,status,created_at FROM checkpoints WHERE run_id=? ORDER BY id",
             (run_id,),
@@ -132,6 +140,7 @@ class Checkpointer:
         ]
 
     def _snapshot(self, run_id: str, payload: Dict[str, Any], suffix: str = "") -> None:
+        """Internal helper: snapshot."""
         try:
             path = self.path.parent / f"{run_id}{suffix}.json"
             with open(path, "w", encoding="utf-8") as f:

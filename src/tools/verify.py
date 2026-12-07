@@ -13,6 +13,7 @@ _NUMBER_RE = re.compile(r"\d+(?:\.\d+)?%?")
 
 
 def citation_check(report: str, sources: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Citation check."""
     valid = {str(s.get("id")) for s in sources}
     refs = set(_CITE_RE.findall(report or ""))
     unsupported = sorted(refs - valid)
@@ -33,8 +34,10 @@ def citation_check(report: str, sources: List[Dict[str, Any]]) -> Dict[str, Any]
 
 
 def make_verify_tools() -> List[Callable]:
+    """Create verify tools."""
     @tool(name="verify_citation", description="检查报告中的 [S#] 引用是否都能在来源列表中找到。", category="read")
     async def verify_citation(report: str, sources_json: str) -> Dict[str, Any]:
+        """Check that report citations map to known sources."""
         try:
             sources = json.loads(sources_json)
         except Exception:  # noqa: BLE001
@@ -43,6 +46,7 @@ def make_verify_tools() -> List[Callable]:
 
     @tool(name="extract_claims", description="抽取带数字/结论的句子，用于幻觉核查。", category="read")
     async def extract_claims(text: str) -> Dict[str, Any]:
+        """Extract numeric/claim sentences for verification."""
         claims = []
         for sentence in re.split(r"[。！？\n]", text or ""):
             sentence = sentence.strip()

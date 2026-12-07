@@ -13,7 +13,9 @@ from ..tools.web_reader import make_reader_tool
 
 
 class ReaderAgent(BaseAgent):
+    """Reads pages and extracts grounded claims."""
     def __init__(self, settings: Settings, llm: LLMClient, event_bus: EventBus, *, run_id: str = ""):
+        """Initialize ReaderAgent."""
         config = AgentConfig(
             name="reader",
             role="阅读与分析专家",
@@ -26,6 +28,7 @@ class ReaderAgent(BaseAgent):
         super().__init__(config, settings, llm, event_bus, run_id=run_id)
 
     def system_prompt(self) -> str:
+        """Build the role-specific system prompt for this agent."""
         return (
             "你是阅读专家。用 read_page / browser_open 读取给定页面，"
             "提取与问题直接相关的证据句；用 extract_claims 找带数字的断言。"
@@ -33,6 +36,7 @@ class ReaderAgent(BaseAgent):
         )
 
     def _register_tools(self) -> None:
+        """Register the tools this agent is allowed to use."""
         self.add_tool(make_reader_tool(self.settings))
         for browser_tool in make_browser_tools(self.settings):
             self.add_tool(browser_tool)

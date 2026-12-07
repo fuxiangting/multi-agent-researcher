@@ -28,6 +28,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _env(name: str, default: str = "") -> str:
+    """Read an environment variable with a default."""
     return os.environ.get(name, default)
 
 
@@ -58,6 +59,7 @@ def _load_dotenv(path: Path) -> None:
 
 
 def _expand(value: Any) -> Any:
+    """Expand a ${ENV_VAR} placeholder."""
     if isinstance(value, str) and value.startswith("${") and value.endswith("}"):
         return _env(value[2:-1])
     return value
@@ -86,6 +88,7 @@ class TierSettings:
 
 @dataclass
 class LLMSettings:
+    """Configuration for LLMSettings."""
     provider: str = "openai"
     base_url: str = "https://api.openai.com/v1"
     api_key: str = ""
@@ -125,6 +128,7 @@ class LLMSettings:
         return bool(cfg.api_key.strip() or self.api_key.strip())
 
     def model_for_tier(self, tier: str, kind: str = "question") -> str:
+        """Model for tier."""
         cfg = self.tiers.get(tier)
         if cfg and self.tier_active(tier):
             if kind == "react" and cfg.tool_model:
@@ -138,12 +142,14 @@ class LLMSettings:
         return getattr(self, f"{tier}_model", self.worker_model)
 
     def provider_for_tier(self, tier: str) -> str:
+        """Provider for tier."""
         cfg = self.tiers.get(tier)
         return cfg.provider if cfg and self.tier_active(tier) and cfg.provider else self.provider
 
 
 @dataclass
 class EmbeddingSettings:
+    """Configuration for EmbeddingSettings."""
     provider: str = "auto"  # auto | openai | local
     model: str = "text-embedding-3-small"
     base_url: str = ""
@@ -156,6 +162,7 @@ class EmbeddingSettings:
 
 @dataclass
 class SearchSettings:
+    """Configuration for SearchSettings."""
     provider: str = "auto"  # auto | tavily | duckduckgo | mock
     max_results: int = 5
     tavily_api_key: str = ""
@@ -167,6 +174,7 @@ class SearchSettings:
 
 @dataclass
 class MemorySettings:
+    """Configuration for MemorySettings."""
     short_term_tokens: int = 2600
     semantic_tokens: int = 900
     context_tokens: int = 5200
@@ -177,6 +185,7 @@ class MemorySettings:
 
 @dataclass
 class HarnessSettings:
+    """Configuration for HarnessSettings."""
     max_react_steps: int = 8
     repeat_limit: int = 2
     token_budget_per_task: int = 60000
@@ -197,6 +206,7 @@ class HarnessSettings:
 
 @dataclass
 class Settings:
+    """Configuration for Settings."""
     mode: str = "auto"
     llm: LLMSettings = field(default_factory=LLMSettings)
     embedding: EmbeddingSettings = field(default_factory=EmbeddingSettings)
@@ -211,6 +221,7 @@ class Settings:
 
     @property
     def resolved_mode(self) -> str:
+        """Resolved mode."""
         if self.mode in ("real", "offline"):
             return self.mode
         keys = [self.llm.api_key] + [cfg.api_key for cfg in self.llm.tiers.values()]
@@ -219,9 +230,11 @@ class Settings:
 
     @property
     def offline(self) -> bool:
+        """Offline."""
         return self.resolved_mode == "offline"
 
     def ensure_dirs(self) -> None:
+        """Ensure dirs."""
         for path in (
             self.harness.output_dir,
             self.harness.checkpoint_dir,
@@ -231,6 +244,7 @@ class Settings:
         Path(self.harness.audit_file).parent.mkdir(parents=True, exist_ok=True)
 
     def to_dict(self) -> Dict[str, Any]:
+        """Convert to dict."""
         data = asdict(self)
         if data["llm"].get("api_key"):
             data["llm"]["api_key"] = "***"
@@ -263,6 +277,7 @@ DEFAULT_PERMISSIONS: Dict[str, list] = {
 
 
 def _merge_dataclass(obj: Any, data: Dict[str, Any]) -> None:
+    """Copy known YAML keys onto a dataclass instance."""
     for key, value in (data or {}).items():
         if hasattr(obj, key):
             setattr(obj, key, _expand(value))

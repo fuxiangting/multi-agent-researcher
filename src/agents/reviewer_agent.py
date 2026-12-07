@@ -18,7 +18,9 @@ from ..tools.verify import make_verify_tools
 
 
 class ReviewerAgent(BaseAgent):
+    """Runs boundary tests and returns a structured review verdict."""
     def __init__(self, settings: Settings, llm: LLMClient, event_bus: EventBus, *, run_id: str = ""):
+        """Initialize ReviewerAgent."""
         config = AgentConfig(
             name="reviewer",
             role="代码审查员",
@@ -31,6 +33,7 @@ class ReviewerAgent(BaseAgent):
         super().__init__(config, settings, llm, event_bus, run_id=run_id)
 
     def system_prompt(self) -> str:
+        """Build the role-specific system prompt for this agent."""
         return (
             "你是代码审查员。读取 design.md 与 solution.py，运行测试，检查："
             "正确性、边界条件、安全（只读/参数校验）、可维护性。"
@@ -39,6 +42,7 @@ class ReviewerAgent(BaseAgent):
         )
 
     def _register_tools(self) -> None:
+        """Register the tools this agent is allowed to use."""
         workspace = str(Path(self.settings.harness.output_dir) / "workspace")
         self.add_tool(make_code_exec_tool(cwd=workspace))
         for tool_fn in make_file_tools(self.settings):
@@ -50,6 +54,7 @@ class ReviewerAgent(BaseAgent):
 
     @staticmethod
     def parse_verdict(output: str) -> Dict[str, Any]:
+        """Parse verdict."""
         text = output.strip()
         if "```" in text:
             text = text.split("```")[1]

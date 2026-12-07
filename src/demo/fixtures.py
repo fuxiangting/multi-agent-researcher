@@ -161,10 +161,12 @@ DOCS: List[Dict[str, Any]] = [
 
 
 def _normalize(text: str) -> str:
+    """Lowercase and normalize fixture text."""
     return text.lower()
 
 
 def _tokens(text: str) -> List[str]:
+    """Tokenize ASCII words, CJK characters and CJK bigrams."""
     text = _normalize(text)
     ascii_tokens = re.findall(r"[a-z0-9_]+", text)
     cjk = re.findall(r"[一-鿿]", text)
@@ -173,6 +175,7 @@ def _tokens(text: str) -> List[str]:
 
 
 def _topic_for(topic: str) -> Optional[Dict[str, Any]]:
+    """Find the fixture topic matching a text."""
     lowered = _normalize(topic)
     for item in TOPICS:
         if item["topic"] in topic:
@@ -183,10 +186,12 @@ def _topic_for(topic: str) -> Optional[Dict[str, Any]]:
 
 
 def topic_for_text(text: str) -> Optional[Dict[str, Any]]:
+    """Topic for text."""
     return _topic_for(text)
 
 
 def _score(query: str, doc: Dict[str, Any]) -> float:
+    """Score a fixture document against a query."""
     tokens = set(_tokens(query))
     if not tokens:
         return 0.0
@@ -208,6 +213,7 @@ def _score(query: str, doc: Dict[str, Any]) -> float:
 
 
 def mock_search(query: str, max_results: int = 4) -> List[Dict[str, Any]]:
+    """Mock search."""
     scored = sorted((( _score(query, doc), doc) for doc in DOCS), key=lambda x: -x[0])
     selected = [doc for score, doc in scored if score > 0][:max_results]
     if not selected:
@@ -226,6 +232,7 @@ def mock_search(query: str, max_results: int = 4) -> List[Dict[str, Any]]:
 
 
 def lookup_url(url: str) -> Optional[Dict[str, Any]]:
+    """Lookup url."""
     for doc in DOCS:
         if doc["url"] == url:
             return doc
@@ -233,6 +240,7 @@ def lookup_url(url: str) -> Optional[Dict[str, Any]]:
 
 
 def plan_for_topic(topic: str) -> List[str]:
+    """Plan for topic."""
     item = _topic_for(topic)
     if item:
         return list(item["subquestions"])
@@ -244,6 +252,7 @@ def plan_for_topic(topic: str) -> List[str]:
 
 
 def expected_for_topic(topic: str) -> Dict[str, Any]:
+    """Expected for topic."""
     item = _topic_for(topic)
     keywords = list(item["keywords"]) if item else []
     return {
@@ -254,6 +263,7 @@ def expected_for_topic(topic: str) -> Dict[str, Any]:
 
 
 def demo_topics() -> List[str]:
+    """Demo topics."""
     return [item["topic"] for item in TOPICS]
 
 

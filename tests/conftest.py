@@ -7,6 +7,7 @@ from src.config import load_settings
 
 @pytest.fixture()
 def settings(tmp_path):
+    """Settings."""
     s = load_settings(overrides={"mode": "offline"})
     root = tmp_path / "output"
     s.harness.output_dir = str(root)

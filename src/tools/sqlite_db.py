@@ -24,6 +24,7 @@ ALLOWED_TABLES = {"incidents", "customers", "orders"}
 
 
 def _seed(path: Path) -> None:
+    """Create and seed the demo SQLite business database."""
     conn = sqlite3.connect(path)
     try:
         conn.executescript(
@@ -65,6 +66,7 @@ def _seed(path: Path) -> None:
 
 
 def _authorizer(action, arg1, arg2, dbname, source):
+    """SQLite authorizer that denies every non-read action."""
     allowed_actions = {
         sqlite3.SQLITE_SELECT,
         sqlite3.SQLITE_READ,
@@ -78,6 +80,7 @@ def _authorizer(action, arg1, arg2, dbname, source):
 
 
 def _clean_sql(sql: str) -> str:
+    """Reject non-SELECT statements and multiple statements."""
     stripped = re.sub(r"--.*?$|/\*.*?\*/", "", sql, flags=re.S | re.M).strip()
     if not re.match(r"^(select|with)\b", stripped, flags=re.I):
         raise ValueError("only SELECT / WITH queries are allowed")
@@ -87,6 +90,7 @@ def _clean_sql(sql: str) -> str:
 
 
 def _query(db_path: str, sql: str, limit: int) -> Dict[str, Any]:
+    """Execute a read-only SQLite query with an authorizer."""
     sql = _clean_sql(sql)
     limit = max(1, min(100, int(limit)))
     uri = f"file:{Path(db_path).as_posix()}?mode=ro"
@@ -110,17 +114,20 @@ def _query(db_path: str, sql: str, limit: int) -> Dict[str, Any]:
 
 def cursor_description(conn: sqlite3.Connection, sql: str):
     # executes again only when the result set is empty, to obtain column names
+    """Cursor description."""
     cur = conn.execute(sql)
     return cur.description or []
 
 
 def make_sqlite_tools(settings: Settings) -> List[Callable]:
+    """Create sqlite tools."""
     db_path = str(Path(settings.harness.output_dir) / "demo.db")
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     _seed(Path(db_path))
 
     @tool(name="inspect_schema", description="查看演示业务库的表结构与样例行。", category="read")
     async def inspect_schema() -> Dict[str, Any]:
+        """Return the demo database schema and sample columns."""
         conn = sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True)
         try:
             tables = [
@@ -146,6 +153,7 @@ def make_sqlite_tools(settings: Settings) -> List[Callable]:
         rate_limit=(20, 60),
     )
     async def query_sqlite(sql: str, limit: int = 20) -> Dict[str, Any]:
+        """Run a read-only SQLite query with the authorizer."""
         try:
             return _query(db_path, sql, limit)
         except Exception as exc:  # noqa: BLE001

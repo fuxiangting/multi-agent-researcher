@@ -30,6 +30,7 @@ ARXIV_XML = """<?xml version="1.0" encoding="UTF-8"?>
 
 
 def test_parse_arxiv_feed():
+    """Test parse arxiv feed."""
     results = parse_arxiv_feed(ARXIV_XML)
     assert len(results) == 2
     assert results[0]["title"].startswith("Retrieval Augmented")
@@ -39,6 +40,7 @@ def test_parse_arxiv_feed():
 
 
 def test_parse_github_repositories():
+    """Test parse github repositories."""
     data = {
         "items": [
             {
@@ -60,6 +62,7 @@ def test_parse_github_repositories():
 
 
 async def test_offline_search_domain_filter(settings):
+    """Test offline search domain filter."""
     tool_fn = make_search_tool(settings)
     all_results = await tool_fn("RAG 检索", 3)
     assert all_results["results"]
@@ -70,6 +73,7 @@ async def test_offline_search_domain_filter(settings):
 
 
 def test_github_and_arxiv_tool_schemas(settings):
+    """Test github and arxiv tool schemas."""
     gh = make_github_search_tool(settings)
     arx = make_arxiv_search_tool(settings)
     gh_schema = build_schema(gh)
@@ -78,12 +82,15 @@ def test_github_and_arxiv_tool_schemas(settings):
 
 
 def test_searcher_has_github_and_arxiv_permissions():
+    """Test searcher has github and arxiv permissions."""
     @tool(name="github_search")
     async def gh(query: str) -> str:
+        """Gh."""
         return "ok"
 
     @tool(name="arxiv_search")
     async def arx(query: str) -> str:
+        """Arx."""
         return "ok"
 
     registry = ToolRegistry(

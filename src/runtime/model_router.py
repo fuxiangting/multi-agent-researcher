@@ -24,12 +24,14 @@ EASY_SIGNALS = ["是什么", "定义", "介绍", "列出", "查询", "简述", "
 
 @dataclass
 class ModelRoute:
+    """Difficulty classification plus the selected model and reasons."""
     difficulty: str
     model: str
     score: float
     reasons: List[str]
 
     def to_dict(self) -> dict:
+        """Convert to dict."""
         return {
             "difficulty": self.difficulty,
             "model": self.model,
@@ -39,11 +41,14 @@ class ModelRoute:
 
 
 class ModelRouter:
+    """Deterministic difficulty classifier and tier/model selector."""
     def __init__(self, settings: Settings):
+        """Initialize ModelRouter."""
         self.settings = settings
         self.enabled = bool(settings.llm.difficulty_routing)
 
     def classify(self, text: str, kind: str = "question") -> ModelRoute:
+        """Classify task difficulty and select a model tier."""
         text = text or ""
         score = 0.0
         reasons: List[str] = []
@@ -111,4 +116,5 @@ class ModelRouter:
         return ModelRoute(difficulty, model, score, reasons)
 
     def model_for(self, text: str, kind: str = "question") -> str:
+        """Return the model selected for a task."""
         return self.classify(text, kind).model

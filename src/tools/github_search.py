@@ -21,6 +21,7 @@ logger = get_logger("GitHubSearch")
 
 
 def parse_github_repositories(data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Parse github repositories."""
     results: List[Dict[str, Any]] = []
     for item in data.get("items", []) or []:
         results.append(
@@ -45,6 +46,7 @@ async def _github_search(
     sort: str,
     timeout: float,
 ) -> Dict[str, Any]:
+    """Call the GitHub repository search API."""
     headers = {
         "Accept": "application/vnd.github+json",
         "User-Agent": "multi-agent-researcher/2.0",
@@ -78,6 +80,7 @@ async def _github_search(
 
 
 def make_github_search_tool(settings: Settings, cache: Optional[SearchCache] = None) -> Callable:
+    """Create github search tool."""
     cache = cache or SearchCache(settings.search.cache_size, settings.search.cache_ttl)
 
     @tool(
@@ -92,6 +95,7 @@ def make_github_search_tool(settings: Settings, cache: Optional[SearchCache] = N
         max_results: int = 5,
         sort: Literal["stars", "forks", "updated"] = "stars",
     ) -> Dict[str, Any]:
+        """Search GitHub repositories and return normalized results."""
         max_results = max(1, min(10, int(max_results)))
         key = f"github|{query}|{max_results}|{sort}"
         cached = await cache.get(key)

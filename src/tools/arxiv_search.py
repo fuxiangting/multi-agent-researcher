@@ -18,6 +18,7 @@ _ARXIV_API = "https://export.arxiv.org/api/query"
 
 
 def parse_arxiv_feed(xml_text: str) -> List[Dict[str, Any]]:
+    """Parse arxiv feed."""
     from bs4 import BeautifulSoup
 
     soup = BeautifulSoup(xml_text, "xml")
@@ -63,6 +64,7 @@ async def _arxiv_search(
     sort_by: str,
     timeout: float,
 ) -> Dict[str, Any]:
+    """Call the arXiv Atom API."""
     params = {
         "search_query": f'all:"{query}"',
         "start": 0,
@@ -85,6 +87,7 @@ async def _arxiv_search(
 
 
 def make_arxiv_search_tool(settings: Settings, cache: Optional[SearchCache] = None) -> Callable:
+    """Create arxiv search tool."""
     cache = cache or SearchCache(settings.search.cache_size, settings.search.cache_ttl)
 
     @tool(
@@ -99,6 +102,7 @@ def make_arxiv_search_tool(settings: Settings, cache: Optional[SearchCache] = No
         max_results: int = 5,
         sort_by: Literal["relevance", "submittedDate"] = "relevance",
     ) -> Dict[str, Any]:
+        """Search arXiv papers and return normalized results."""
         max_results = max(1, min(10, int(max_results)))
         key = f"arxiv|{query}|{max_results}|{sort_by}"
         cached = await cache.get(key)

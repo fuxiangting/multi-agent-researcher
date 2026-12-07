@@ -12,7 +12,9 @@ from ..tools.verify import make_verify_tools
 
 
 class ArchitectAgent(BaseAgent):
+    """Turns a requirement into a design and acceptance criteria."""
     def __init__(self, settings: Settings, llm: LLMClient, event_bus: EventBus, *, run_id: str = ""):
+        """Initialize ArchitectAgent."""
         config = AgentConfig(
             name="architect",
             role="架构师",
@@ -25,6 +27,7 @@ class ArchitectAgent(BaseAgent):
         super().__init__(config, settings, llm, event_bus, run_id=run_id)
 
     def system_prompt(self) -> str:
+        """Build the role-specific system prompt for this agent."""
         return (
             "你是架构师。读取现有 workspace 与业务库 schema，产出 design.md："
             "目标、模块划分、接口、数据流、边界与失败处理、验收标准。"
@@ -32,6 +35,7 @@ class ArchitectAgent(BaseAgent):
         )
 
     def _register_tools(self) -> None:
+        """Register the tools this agent is allowed to use."""
         for tool_fn in make_file_tools(self.settings):
             self.add_tool(tool_fn)
         for tool_fn in make_sqlite_tools(self.settings):

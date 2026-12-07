@@ -29,6 +29,7 @@ from src.runtime.harness import HarnessRuntime
 
 
 def _utf8() -> None:
+    """Reconfigure stdout/stderr to UTF-8 on Windows."""
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
@@ -37,6 +38,7 @@ def _utf8() -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """Build parser."""
     parser = argparse.ArgumentParser(
         description="Self-Evolving Multi-Agent Research Harness",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -85,6 +87,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 async def run(args: argparse.Namespace) -> int:
+    """Run the main workflow."""
     mode = "real" if args.real else ("offline" if args.offline else "auto")
     settings = load_settings(path=args.config or None, overrides={"mode": mode})
     if args.output:
@@ -222,6 +225,7 @@ async def check_sources(settings) -> int:
     search = make_search_tool(settings)
 
     async def retry_call(fn, *args, attempts: int = 3, **kwargs):
+        """Retry a transient network call with linear backoff."""
         last = None
         for attempt in range(attempts):
             try:
@@ -233,6 +237,7 @@ async def check_sources(settings) -> int:
         raise last  # type: ignore[misc]
 
     async def run_search(label: str, query: str, domains=None):
+        """Run one labeled search check with retries and print results."""
         nonlocal failures
         try:
             result = await retry_call(search, query, 3, include_domains=domains)
@@ -350,6 +355,7 @@ async def check_llm(settings) -> int:
 
 
 def main() -> int:
+    """CLI entry point."""
     _utf8()
     args = build_parser().parse_args()
     if args.demo:

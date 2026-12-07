@@ -18,6 +18,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 @dataclass
 class Event:
+    """One observability event."""
     type: str
     run_id: str = ""
     agent: str = ""
@@ -25,6 +26,7 @@ class Event:
     ts: float = field(default_factory=time.time)
 
     def to_dict(self) -> Dict[str, Any]:
+        """Convert to dict."""
         return {
             "ts": round(self.ts, 4),
             "run_id": self.run_id,
@@ -38,6 +40,7 @@ class EventBus:
     """Async pub/sub with an optional JSONL trace sink."""
 
     def __init__(self, run_id: str = "", trace_path: Optional[str] = None):
+        """Initialize EventBus."""
         self.run_id = run_id
         self._subscribers: List[Callable[[Event], Any]] = []
         self._events: List[Event] = []
@@ -46,9 +49,11 @@ class EventBus:
             self._trace_path.parent.mkdir(parents=True, exist_ok=True)
 
     def subscribe(self, callback: Callable[[Event], Any]) -> None:
+        """Subscribe."""
         self._subscribers.append(callback)
 
     def emit(self, type_: str, *, agent: str = "", **data: Any) -> Event:
+        """Publish an event to subscribers and the optional trace sink."""
         event = Event(type=type_, run_id=self.run_id, agent=agent, data=data)
         self._events.append(event)
         if self._trace_path:
@@ -64,6 +69,7 @@ class EventBus:
         return event
 
     def history(self, type_: Optional[str] = None) -> List[Event]:
+        """History."""
         return [e for e in self._events if type_ is None or e.type == type_]
 
 
@@ -71,6 +77,7 @@ class MetricsCollector:
     """Counters derived from events plus explicit instrumentation helpers."""
 
     def __init__(self) -> None:
+        """Initialize MetricsCollector."""
         self.counters: Counter = Counter()
         self.by_agent: Dict[str, Counter] = defaultdict(Counter)
         self.latencies: List[float] = []
@@ -81,6 +88,7 @@ class MetricsCollector:
         self.finished_at: Optional[float] = None
 
     def observe(self, event: Event) -> None:
+        """Aggregate one event into counters, tokens, cost and latency."""
         self.events.append(event)
         self.counters[event.type] += 1
         if event.agent:
@@ -128,17 +136,21 @@ class MetricsCollector:
             self.counters["agents_dead"] += 1
 
     def finish(self) -> None:
+        """Mark the run as finished."""
         self.finished_at = time.time()
 
     @property
     def cost_usd(self) -> float:
+        """Cost usd."""
         return self.counters.get("cost_micro_usd", 0) / 1_000_000
 
     @property
     def wall_time(self) -> float:
+        """Wall time."""
         return (self.finished_at or time.time()) - self.started_at
 
     def snapshot(self) -> Dict[str, Any]:
+        """Return a point-in-time metrics/health snapshot."""
         return {
             "counters": dict(self.counters),
             "cost_usd": round(self.cost_usd, 6),

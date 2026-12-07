@@ -30,6 +30,7 @@ class ProtocolError(ValueError):
 
 
 class MessageType(str, Enum):
+    """The four A2A message types."""
     TASK_DISPATCH = "task_dispatch"
     TASK_RESULT = "task_result"
     ERROR = "error"
@@ -43,6 +44,7 @@ _ALLOWED = _REQUIRED | _OPTIONAL
 
 @dataclass
 class A2AMessage:
+    """Strict A2A JSON envelope with idempotency and correlation fields."""
     message_id: str
     msg_type: MessageType
     sender: str
@@ -56,6 +58,7 @@ class A2AMessage:
 
     # ------------------------------------------------------------------ schema
     def validate(self) -> None:
+        """Validate inputs and raise on violations."""
         if not isinstance(self.message_id, str) or not self.message_id.strip():
             raise ProtocolError("message_id is required and must be a non-empty string")
         if not isinstance(self.msg_type, MessageType):
@@ -74,6 +77,7 @@ class A2AMessage:
             raise ProtocolError("ttl must be numeric")
 
     def to_dict(self) -> Dict[str, Any]:
+        """Convert to dict."""
         return {
             "message_id": self.message_id,
             "msg_type": self.msg_type.value,
@@ -88,11 +92,13 @@ class A2AMessage:
         }
 
     def to_json(self) -> str:
+        """Convert to json."""
         self.validate()
         return json.dumps(self.to_dict(), ensure_ascii=False)
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "A2AMessage":
+        """Build from dict."""
         if not isinstance(data, dict):
             raise ProtocolError("message must be a JSON object")
         missing = _REQUIRED - set(data)
@@ -122,6 +128,7 @@ class A2AMessage:
 
     @classmethod
     def from_json(cls, raw: str) -> "A2AMessage":
+        """Build from json."""
         try:
             data = json.loads(raw)
         except json.JSONDecodeError as exc:
@@ -136,6 +143,7 @@ class A2AMessage:
         *,
         sender: Optional[str] = None,
     ) -> "A2AMessage":
+        """Reply."""
         return A2AMessage(
             message_id=f"msg_{uuid.uuid4().hex[:12]}",
             msg_type=msg_type,
@@ -156,6 +164,7 @@ def new_message(
     correlation_id: Optional[str] = None,
     reply_to: Optional[str] = None,
 ) -> A2AMessage:
+    """New message."""
     message = A2AMessage(
         message_id=f"msg_{uuid.uuid4().hex[:12]}",
         msg_type=msg_type,
@@ -183,6 +192,7 @@ class IdempotencyStore:
     """
 
     def __init__(self, path: Optional[str] = None):
+        """Initialize IdempotencyStore."""
         self._lock = asyncio.Lock()
         self._status: Dict[str, str] = {}
         self._results: Dict[str, Any] = {}
@@ -199,6 +209,7 @@ class IdempotencyStore:
             self._db.commit()
 
     async def begin(self, message_id: str) -> Tuple[str, Any]:
+        """Begin."""
         async with self._lock:
             if self._db:
                 row = self._db.execute(
@@ -219,6 +230,7 @@ class IdempotencyStore:
             return "new", None
 
     async def complete(self, message_id: str, result: Any) -> None:
+        """Complete."""
         async with self._lock:
             self._status[message_id] = "done"
             self._results[message_id] = result
@@ -233,6 +245,7 @@ class IdempotencyStore:
                 future.set_result(result)
 
     async def fail(self, message_id: str, error: str) -> None:
+        """Fail."""
         async with self._lock:
             self._status[message_id] = "failed"
             if self._db:
@@ -246,6 +259,7 @@ class IdempotencyStore:
                 future.set_exception(RuntimeError(error))
 
     async def wait(self, message_id: str, timeout: float = 120.0) -> Any:
+        """Wait."""
         async with self._lock:
             future = self._futures.get(message_id)
             if future is None:
@@ -253,6 +267,7 @@ class IdempotencyStore:
         return await asyncio.wait_for(future, timeout=timeout)
 
     def stats(self) -> Dict[str, int]:
+        """Stats."""
         return {
             "entries": len(self._status),
             "done": sum(1 for s in self._status.values() if s == "done"),
@@ -269,24 +284,29 @@ class HeartbeatMonitor:
     """Tracks worker liveness and reports agents that stop heartbeating."""
 
     def __init__(self, timeout: float = 1.2):
+        """Initialize HeartbeatMonitor."""
         self.timeout = timeout
         self._last_seen: Dict[str, float] = {}
         self._dead: set[str] = set()
         self._registered: set[str] = set()
 
     def register(self, agent: str) -> None:
+        """Register register."""
         self._registered.add(agent)
         self._last_seen[agent] = time.time()
         self._dead.discard(agent)
 
     def touch(self, agent: str) -> None:
+        """Touch."""
         self._last_seen[agent] = time.time()
         self._dead.discard(agent)
 
     def alive(self, agent: str) -> bool:
+        """Alive."""
         return agent not in self._dead
 
     def check(self, now: Optional[float] = None) -> List[str]:
+        """Check."""
         now = now or time.time()
         newly_dead: List[str] = []
         for agent, last in self._last_seen.items():
@@ -296,9 +316,11 @@ class HeartbeatMonitor:
         return newly_dead
 
     def dead_agents(self) -> List[str]:
+        """Dead agents."""
         return sorted(self._dead)
 
     def stats(self) -> Dict[str, Any]:
+        """Stats."""
         return {
             "registered": sorted(self._registered),
             "dead": sorted(self._dead),
