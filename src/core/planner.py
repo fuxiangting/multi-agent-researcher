@@ -1,445 +1,502 @@
-"""
-PlannerAgent
-任务规划Agent，负责拆解任务、分派给垂域Agent、汇总结果
+"""Planner: task decomposition, orchestration and result aggregation.
+
+Three architectures are implemented to mirror the project's evolution:
+
+``single``
+    One agent owns search + reading + writing.  Baseline.
+``direct``
+    Planner calls worker agents directly (generation 2).  Tight coupling.
+``mq``
+    Planner publishes A2A task messages into worker mailboxes, workers publish
+    results back (generation 3).  Idempotency, heartbeats and retries live on
+    this path.
+
+The planner never trusts a plan blindly: the JSON is schema-checked and falls
+back to a deterministic decomposition when the model returns something invalid.
 """
 
+from __future__ import annotations
+
+import asyncio
 import json
+import re
 import time
-from typing import Any, Dict, List, Optional
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import uuid
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
 
-from .agent import BaseAgent, AgentConfig, tool
-from .protocol import Message, MessageType, registry
+from ..config import Settings
+from ..runtime.budget import CostBudget
+from ..runtime.events import EventBus, MetricsCollector
+from ..runtime.llm import LLMClient, MockLLM
 from ..utils.logger import get_logger
+from .bus import MessageBus
+from .memory import Embedder, build_embedder
+from .protocol import MessageType, new_message
 
-logger = get_logger("PlannerAgent")
+logger = get_logger("Planner")
 
 
-class PlannerAgent(BaseAgent):
-    """
-    Planner Agent - 任务规划器
-    核心职责:
-    1. 任务拆解: 将用户输入拆分为可执行的子任务
-    2. 任务分派: 根据子任务类型选择合适的Agent
-    3. 结果汇总: 收集各Agent输出，整合为最终报告
-    """
-    
-    def __init__(self, llm_config: Dict[str, Any] = None):
-        config = AgentConfig(
-            name="planner",
-            role="任务规划专家",
-            goal="分析用户需求，拆解任务，协调多个Agent协作完成任务"
-        )
-        super().__init__(config, llm_config)
-        
-        # 子Agent引用
-        self.sub_agents: Dict[str, BaseAgent] = {}
-        
-        # 任务队列
-        self._pending_tasks: List[Dict[str, Any]] = []
-        self._completed_tasks: Dict[str, Any] = {}
-    
-    def register_sub_agent(self, agent: BaseAgent):
-        """
-        注册子Agent
-        
-        Args:
-            agent: 子Agent实例
-        """
-        self.sub_agents[agent.name] = agent
-        logger.info(f"Registered sub-agent: {agent.name}")
-    
-    def _register_agent_tools(self):
-        """注册Planner专属工具"""
-        
-        @tool(name="split_task", description="将复杂任务拆解为子任务列表")
-        def split_task(self_agent, task: str) -> str:
-            """
-            拆解任务
-            
-            Args:
-                task: 原始任务描述
-                
-            Returns:
-                拆解后的子任务列表
-            """
-            prompt = f"""分析以下任务，将其拆解为可执行的子任务。
+@dataclass
+class SubQuestion:
+    id: str
+    question: str
+    worker: str = "searcher_1"
+    depends_on: List[str] = field(default_factory=list)
 
-任务: {task}
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "question": self.question,
+            "worker": self.worker,
+            "depends_on": self.depends_on,
+        }
 
-请按以下JSON格式返回子任务列表:
-{{
-    "tasks": [
-        {{"id": "task_1", "type": "search", "description": "任务描述", "priority": 1}},
-        ...
-    ]
-}}
 
-任务类型说明:
-- search: 需要搜索信息
-- read: 需要阅读网页内容
-- code: 需要编写或执行代码
-- write: 需要撰写内容
+@dataclass
+class Plan:
+    topic: str
+    subquestions: List[SubQuestion]
+    strategy: str = "parallel"
+    source: str = "llm"  # llm | heuristic
+    raw: Dict[str, Any] = field(default_factory=dict)
 
-请分析任务，输出JSON格式的子任务列表。"""
-            
-            try:
-                response = self_agent.client.chat.completions.create(
-                    model=self_agent.llm_config.get('model', 'gpt-4'),
-                    messages=[{"role": "user", "content": prompt}],
-                    temperature=0.7,
-                    max_tokens=2000
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "topic": self.topic,
+            "strategy": self.strategy,
+            "source": self.source,
+            "subquestions": [q.to_dict() for q in self.subquestions],
+        }
+
+
+@dataclass
+class ResearchResult:
+    topic: str
+    report: str
+    plan: Plan
+    findings: List[Dict[str, Any]]
+    sources: List[Dict[str, Any]]
+    worker_results: List[Dict[str, Any]]
+    architecture: str
+    citation_errors: List[str] = field(default_factory=list)
+    metrics: Dict[str, Any] = field(default_factory=dict)
+    elapsed: float = 0.0
+    run_id: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "topic": self.topic,
+            "report": self.report,
+            "plan": self.plan.to_dict(),
+            "findings": self.findings,
+            "sources": self.sources,
+            "worker_results": self.worker_results,
+            "architecture": self.architecture,
+            "citation_errors": self.citation_errors,
+            "metrics": self.metrics,
+            "elapsed": self.elapsed,
+            "run_id": self.run_id,
+        }
+
+
+class PlannerAgent:
+    def __init__(
+        self,
+        settings: Settings,
+        llm: LLMClient,
+        event_bus: EventBus,
+        *,
+        run_id: str = "",
+        metrics: Optional[MetricsCollector] = None,
+    ):
+        self.settings = settings
+        self.llm = llm
+        self.event_bus = event_bus
+        self.run_id = run_id
+        self.metrics = metrics or MetricsCollector()
+        if metrics is None:
+            self.event_bus.subscribe(self.metrics.observe)
+        self.embedder = build_embedder(settings)
+        self.workers: List[Any] = []
+        self.writer: Any = None
+        self.solo: Any = None
+        self.bus: Optional[MessageBus] = None
+        self._worker_index = 0
+        self.cost_budget = CostBudget(settings.harness.cost_budget_usd)
+        self._dead_emitted: set[str] = set()
+
+    # ------------------------------------------------------------------ setup
+    def _make_workers(self, count: int, run_id: str) -> List[Any]:
+        from ..agents.searcher_agent import SearcherAgent
+
+        workers = []
+        for i in range(count):
+            workers.append(
+                SearcherAgent(
+                    self.settings,
+                    self.llm,
+                    self.event_bus,
+                    run_id=run_id,
+                    name=f"searcher_{i + 1}",
+                    heartbeat_enabled=True,
                 )
-                result = response.choices[0].message.content
-                
-                # 解析JSON
-                if "```json" in result:
-                    result = result.split("```json")[1].split("```")[0]
-                elif "```" in result:
-                    result = result.split("```")[1].split("```")[0]
-                    
-                return result.strip()
-            except Exception as e:
-                logger.error(f"Task split error: {e}")
-                return '{"tasks": []}'
-        
-        @tool(name="route_task", description="根据任务类型选择合适的Agent")
-        def route_task(self_agent, task_type: str) -> str:
-            """
-            路由任务到合适的Agent
-            
-            Args:
-                task_type: 任务类型
-                
-            Returns:
-                目标Agent名称
-            """
-            # 任务类型到Agent的映射
-            routing = {
-                "search": "search_agent",
-                "read": "reader_agent", 
-                "code": "coder_agent",
-                "write": "writer_agent"
-            }
-            agent_name = routing.get(task_type, "search_agent")
-            return agent_name
-        
-        @tool(name="aggregate_results", description="汇总各Agent的结果")
-        def aggregate_results(self_agent, results: str) -> str:
-            """
-            汇总结果
-            
-            Args:
-                results: 各Agent的结果(JSON格式)
-                
-            Returns:
-                汇总后的报告
-            """
-            prompt = f"""你是一个技术报告撰写专家。请根据以下调研结果，撰写一份完整的技术分析报告。
-
-调研结果:
-{results}
-
-报告要求:
-1. 结构清晰，包含摘要、各章节内容
-2. 内容全面，覆盖主要技术点
-3. 有深度分析，不只是堆砌信息
-4. 格式规范，适合技术读者
-
-请撰写完整报告:"""
-            
-            try:
-                response = self_agent.client.chat.completions.create(
-                    model=self_agent.llm_config.get('model', 'gpt-4'),
-                    messages=[{"role": "user", "content": prompt}],
-                    temperature=0.5,
-                    max_tokens=4000
-                )
-                return response.choices[0].message.content
-            except Exception as e:
-                logger.error(f"Aggregation error: {e}")
-                return f"报告生成失败: {e}"
-        
-        # 注册工具
-        self.register_tool(split_task._tool_def)
-        self.register_tool(route_task._tool_def)
-        self.register_tool(aggregate_results._tool_def)
-    
-    def split_tasks(self, user_input: str) -> List[Dict[str, Any]]:
-        """
-        拆解用户输入为子任务
-        
-        Args:
-            user_input: 用户输入
-            
-        Returns:
-            子任务列表
-        """
-        logger.info(f"[{self.name}] Splitting task: {user_input[:50]}...")
-        
-        tool_result = self.execute_tool("split_task", {"task": user_input})
-        
-        try:
-            # 提取JSON
-            tasks_json = tool_result
-            if "```json" in tasks_json:
-                tasks_json = tasks_json.split("```json")[1].split("```")[0]
-            elif "```" in tasks_json:
-                tasks_json = tasks_json.split("```")[1].split("```")[0]
-                
-            tasks_data = json.loads(tasks_json.strip())
-            tasks = tasks_data.get('tasks', [])
-            
-            logger.info(f"Split into {len(tasks)} tasks")
-            return tasks
-            
-        except json.JSONDecodeError as e:
-            logger.error(f"Failed to parse tasks: {e}")
-            return []
-    
-    def route_to_agent(self, task: Dict[str, Any]) -> Optional[BaseAgent]:
-        """
-        将任务路由到合适的Agent
-        
-        Args:
-            task: 任务描述
-            
-        Returns:
-            目标Agent或None
-        """
-        task_type = task.get('type', 'search')
-        
-        # 使用路由工具
-        agent_name = self.execute_tool("route_task", {"task_type": task_type})
-        agent_name = agent_name.strip()
-        
-        agent = self.sub_agents.get(agent_name)
-        if not agent:
-            logger.warning(f"Agent {agent_name} not found, defaulting to search")
-            agent = self.sub_agents.get('search_agent')
-        
-        return agent
-    
-    def execute_single_task(self, task: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        执行单个任务
-        
-        Args:
-            task: 任务描述
-            
-        Returns:
-            执行结果
-        """
-        task_id = task.get('id', f'task_{time.time()}')
-        task_type = task.get('type', 'search')
-        description = task.get('description', str(task))
-        
-        logger.info(f"[{self.name}] Executing task {task_id}: {description[:50]}...")
-        
-        agent = self.route_to_agent(task)
-        if not agent:
-            return {
-                "task_id": task_id,
-                "success": False,
-                "error": "No suitable agent found",
-                "result": None
-            }
-        
-        try:
-            # 创建A2A任务消息
-            message = self.protocol.create_task_assign(
-                receiver=agent.name,
-                task={
-                    "id": task_id,
-                    "type": task_type,
-                    "description": description,
-                    "original_task": task
-                }
             )
-            
-            # 直接调用Agent处理
-            response = agent.receive_message(message)
-            
-            if response and response.msg_type == MessageType.RESPONSE:
-                result = response.content.get('result', response.content)
-                return {
-                    "task_id": task_id,
-                    "success": True,
-                    "agent": agent.name,
-                    "result": result
-                }
-            else:
-                return {
-                    "task_id": task_id,
-                    "success": False,
-                    "error": "Agent returned no response",
-                    "result": None
-                }
-                
-        except Exception as e:
-            logger.error(f"Task {task_id} execution error: {e}")
-            return {
-                "task_id": task_id,
-                "success": False,
-                "error": str(e),
-                "result": None
-            }
-    
-    def execute_parallel(self, tasks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """
-        并行执行任务
-        
-        Args:
-            tasks: 任务列表
-            
-        Returns:
-            结果列表
-        """
-        logger.info(f"[{self.name}] Executing {len(tasks)} tasks in parallel")
-        
-        results = []
-        with ThreadPoolExecutor(max_workers=min(len(tasks), 5)) as executor:
-            future_to_task = {
-                executor.submit(self.execute_single_task, task): task 
-                for task in tasks
-            }
-            
-            for future in as_completed(future_to_task):
-                task = future_to_task[future]
-                try:
-                    result = future.result()
-                    results.append(result)
-                except Exception as e:
-                    logger.error(f"Task {task.get('id')} raised exception: {e}")
-                    results.append({
-                        "task_id": task.get('id'),
-                        "success": False,
-                        "error": str(e)
-                    })
-        
-        return results
-    
-    def execute_sequential(self, tasks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """
-        串行执行任务
-        
-        Args:
-            tasks: 任务列表
-            
-        Returns:
-            结果列表
-        """
-        logger.info(f"[{self.name}] Executing {len(tasks)} tasks sequentially")
-        
-        results = []
-        for task in tasks:
-            result = self.execute_single_task(task)
-            results.append(result)
-            
-            # 如果当前是写作任务且有重要结果，后续任务可能需要
-            if task.get('type') == 'write' and result.get('success'):
-                self.working_memory.store_result(task.get('id'), result.get('result'))
-        
-        return results
-    
-    def aggregate(self, results: List[Dict[str, Any]], user_input: str) -> str:
-        """
-        汇总各Agent结果
-        
-        Args:
-            results: 各任务执行结果
-            user_input: 原始用户输入
-            
-        Returns:
-            最终报告
-        """
-        logger.info(f"[{self.name}] Aggregating {len(results)} results")
-        
-        # 构建汇总输入
-        formatted_results = []
-        for r in results:
-            if r.get('success'):
-                formatted_results.append({
-                    "task_id": r.get('task_id'),
-                    "agent": r.get('agent', 'unknown'),
-                    "result": r.get('result', '')
-                })
-        
-        results_json = json.dumps(formatted_results, ensure_ascii=False, indent=2)
-        
-        # 调用聚合工具
-        return self.execute_tool("aggregate_results", {"results": results_json})
-    
-    def plan(self, user_input: str, parallel: bool = True) -> str:
-        """
-        执行完整的规划流程
-        
-        Args:
-            user_input: 用户输入
-            parallel: 是否并行执行
-            
-        Returns:
-            最终报告
-        """
-        logger.info(f"[{self.name}] Starting planning for: {user_input[:50]}...")
-        
-        # Step 1: 任务拆解
-        tasks = self.split_tasks(user_input)
-        if not tasks:
-            return "任务拆解失败，无法继续执行"
-        
-        # Step 2: 任务执行
-        if parallel:
-            results = self.execute_parallel(tasks)
+        return workers
+
+    def _make_writer(self, run_id: str) -> Any:
+        from ..agents.writer_agent import WriterAgent
+
+        return WriterAgent(self.settings, self.llm, self.event_bus, run_id=run_id)
+
+    async def _setup_mq(self, worker_count: int, run_id: str) -> None:
+        self.bus = MessageBus(
+            self.event_bus,
+            idempotency_path=f"{self.settings.harness.output_dir}/idempotency.db",
+            heartbeat_timeout=self.settings.harness.heartbeat_timeout,
+            heartbeat_interval=self.settings.harness.heartbeat_interval,
+            default_timeout=self.settings.harness.node_timeout,
+        )
+        await self.bus.start()
+        self.workers = self._make_workers(worker_count, run_id)
+        self.writer = self._make_writer(run_id)
+        for worker in self.workers:
+            await self.bus.register(worker)
+        await self.bus.register(self.writer)
+
+    async def _teardown_mq(self) -> None:
+        if self.bus:
+            await self.bus.stop()
+            self.bus = None
+
+    # ------------------------------------------------------------- planning
+    async def plan(self, topic: str, worker_count: int = 3, max_angles: Optional[int] = None) -> Plan:
+        prompt = (
+            "你是任务规划器。把调研主题拆成 3-5 个互不重复、可独立检索的子问题。\n"
+            "只输出 JSON：{\"strategy\":\"parallel\",\"subquestions\":[{\"id\":\"q1\","
+            "\"question\":\"...\"}]}\n"
+            f"主题：{topic}"
+        )
+        try:
+            response = await self.llm.chat(
+                [{"role": "system", "content": prompt}],
+                agent="planner",
+                purpose="plan",
+                model=self.settings.llm.planner_model if not self.settings.offline else self.settings.llm.model,
+                temperature=0.1,
+                max_tokens=900,
+            )
+            self.event_bus.emit(
+                "llm_call",
+                agent="planner",
+                purpose="plan",
+                prompt_tokens=response.prompt_tokens,
+                completion_tokens=response.completion_tokens,
+                total_tokens=response.total_tokens,
+                cost_usd=response.cost_usd,
+                latency=response.latency,
+                tool_calls=[],
+            )
+            plan = self._parse_plan(topic, response.content, worker_count)
+            if plan:
+                if max_angles:
+                    plan.subquestions = plan.subquestions[:max_angles]
+                return plan
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("planner LLM failed, using heuristic decomposition: %s", exc)
+
+        plan = self._heuristic_plan(topic, worker_count)
+        if max_angles:
+            plan.subquestions = plan.subquestions[:max_angles]
+        return plan
+
+    def _parse_plan(self, topic: str, content: str, worker_count: int) -> Optional[Plan]:
+        text = content.strip()
+        if "```" in text:
+            text = text.split("```")[1]
+            if text.startswith("json"):
+                text = text[4:]
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            return None
+        items = data.get("subquestions") or data.get("tasks") or []
+        if not isinstance(items, list) or not items:
+            return None
+        subs: List[SubQuestion] = []
+        for i, item in enumerate(items[:6]):
+            if not isinstance(item, dict):
+                continue
+            question = str(item.get("question") or item.get("description") or "").strip()
+            if not question:
+                continue
+            subs.append(
+                SubQuestion(
+                    id=str(item.get("id") or f"q{i + 1}"),
+                    question=question,
+                    worker=f"searcher_{(i % max(1, worker_count)) + 1}",
+                )
+            )
+        if not subs:
+            return None
+        strategy = str(data.get("strategy", "parallel"))
+        return Plan(topic=topic, subquestions=subs, strategy=strategy, source="llm", raw=data)
+
+    @staticmethod
+    def _heuristic_plan(topic: str, worker_count: int) -> Plan:
+        templates = [
+            ("q1", f"{topic} 的核心概念、最新进展与代表性工作"),
+            ("q2", f"{topic} 的关键技术路线、架构与实现要点"),
+            ("q3", f"{topic} 的工程挑战、失败模式与最佳实践"),
+        ]
+        subs = [
+            SubQuestion(id=qid, question=q, worker=f"searcher_{(i % max(1, worker_count)) + 1}")
+            for i, (qid, q) in enumerate(templates)
+        ]
+        return Plan(topic=topic, subquestions=subs, strategy="parallel", source="heuristic")
+
+    # --------------------------------------------------------------- research
+    async def research(
+        self,
+        topic: str,
+        *,
+        architecture: str = "mq",
+        worker_count: int = 3,
+        plan_angles: int = 3,
+    ) -> ResearchResult:
+        started = time.perf_counter()
+        self.event_bus.emit("run_started", agent="planner", topic=topic, architecture=architecture)
+        plan = await self.plan(topic, worker_count, max_angles=plan_angles)
+        self.event_bus.emit(
+            "plan_created",
+            agent="planner",
+            source=plan.source,
+            subquestions=[q.to_dict() for q in plan.subquestions],
+        )
+
+        if architecture == "single":
+            result = await self._research_single(topic, plan)
+        elif architecture == "direct":
+            result = await self._research_direct(topic, plan, worker_count)
         else:
-            results = self.execute_sequential(tasks)
-        
-        # Step 3: 结果汇总
-        report = self.aggregate(results, user_input)
-        
-        logger.info(f"[{self.name}] Planning complete")
-        return report
-    
-    def handle_message(self, message: Message) -> Optional[Message]:
-        """处理A2A消息"""
-        if message.msg_type == MessageType.TASK_ASSIGN:
-            # 接收用户任务
-            task = message.content.get('task', message.content)
-            parallel = message.content.get('parallel', True)
-            
-            report = self.plan(str(task), parallel)
-            
-            return message.create_response({
-                "report": report,
-                "success": True
-            })
-        
-        return super().handle_message(message)
-    
-    def research(self, topic: str, parallel: bool = True) -> str:
-        """
-        执行完整的技术调研
-        
-        这是对外的主要接口方法
-        
-        Args:
-            topic: 调研主题
-            parallel: 是否并行执行
-            
-        Returns:
-            技术分析报告
-        """
-        logger.info(f"[{self.name}] Research starting: {topic}")
-        
-        # 记录任务
-        self.working_memory.set_task_state("current_topic", topic)
-        self.working_memory.set_task_state("start_time", time.time())
-        
-        # 执行规划
-        report = self.plan(topic, parallel)
-        
-        # 记录完成状态
-        self.working_memory.set_task_state("completed", True)
-        self.working_memory.set_task_state("end_time", time.time())
-        
-        return report
+            result = await self._research_mq(topic, plan, worker_count)
+
+        result.elapsed = time.perf_counter() - started
+        result.run_id = self.run_id
+        self.metrics.finish()
+        result.metrics = self.metrics.snapshot()
+        self.event_bus.emit(
+            "run_finished",
+            agent="planner",
+            architecture=architecture,
+            elapsed=result.elapsed,
+            sources=len(result.sources),
+            citation_errors=len(result.citation_errors),
+            **{k: v for k, v in result.metrics.get("counters", {}).items()},
+        )
+        return result
+
+    async def _research_single(self, topic: str, plan: Plan) -> ResearchResult:
+        from ..agents.solo_agent import SoloResearchAgent
+
+        self.solo = SoloResearchAgent(self.settings, self.llm, self.event_bus, run_id=self.run_id)
+        task = (
+            f"调研主题：{topic}\n"
+            "请依次完成这些子问题，然后直接写一份带引用编号的完整报告：\n"
+            + "\n".join(f"- {q.question}" for q in plan.subquestions)
+        )
+        run = await self.solo.run_react(task)
+        sources = await self._canonical_sources([{"agent": "solo_agent", "sources": run.sources}])
+        findings = [{"task_id": "solo", "agent": "solo_agent", "output": run.output, "confidence": run.confidence}]
+        errors = self._verify_citations(run.output, sources)
+        return ResearchResult(
+            topic=topic,
+            report=run.output,
+            plan=plan,
+            findings=findings,
+            sources=sources,
+            worker_results=[{"agent": "solo_agent", "steps": run.steps, "tokens": run.tokens}],
+            architecture="single",
+            citation_errors=errors,
+        )
+
+    async def _research_direct(self, topic: str, plan: Plan, worker_count: int) -> ResearchResult:
+        workers = self._make_workers(worker_count, self.run_id)
+        self.workers = workers
+        sem = asyncio.Semaphore(worker_count)
+
+        async def run_one(sub: SubQuestion, worker) -> Dict[str, Any]:
+            async with sem:
+                result = await worker.run_react(sub.question)
+                return {
+                    "task_id": sub.id,
+                    "question": sub.question,
+                    "agent": worker.name,
+                    "output": result.output,
+                    "sources": result.sources,
+                    "confidence": result.confidence,
+                    "steps": result.steps,
+                    "tokens": result.tokens,
+                    "loop_detected": result.loop_detected,
+                }
+
+        results = await asyncio.gather(
+            *(run_one(sub, workers[i % len(workers)]) for i, sub in enumerate(plan.subquestions))
+        )
+        return await self._compose(topic, plan, results, "direct")
+
+    async def _research_mq(self, topic: str, plan: Plan, worker_count: int) -> ResearchResult:
+        await self._setup_mq(worker_count, self.run_id)
+        assert self.bus is not None
+        sem = asyncio.Semaphore(worker_count)
+
+        async def dispatch(sub: SubQuestion, attempt: int = 0) -> Dict[str, Any]:
+            async with sem:
+                worker = self._pick_worker()
+                start = time.perf_counter()
+                try:
+                    response = await self.bus.send_task(
+                        "planner",
+                        worker.name,
+                        {"task_id": sub.id, "question": sub.question, "task": sub.question},
+                        timeout=self.settings.harness.node_timeout,
+                    )
+                    payload = response.payload
+                    if payload.get("success") is False:
+                        raise RuntimeError(payload.get("error") or "worker returned failure")
+                    return {
+                        "task_id": sub.id,
+                        "question": sub.question,
+                        "agent": worker.name,
+                        "output": payload.get("result", ""),
+                        "sources": payload.get("sources", []),
+                        "confidence": float(payload.get("confidence", 0.7)),
+                        "steps": int(payload.get("steps", 0)),
+                        "tokens": int(payload.get("tokens", 0)),
+                        "loop_detected": bool(payload.get("loop_detected")),
+                        "elapsed": time.perf_counter() - start,
+                    }
+                except Exception as exc:  # noqa: BLE001
+                    self.event_bus.emit(
+                        "worker_failed",
+                        agent=worker.name,
+                        task_id=sub.id,
+                        attempt=attempt,
+                        error=str(exc),
+                    )
+                    if attempt < self.settings.harness.max_retries:
+                        self.event_bus.emit("retry", agent="planner", task_id=sub.id, attempt=attempt + 1)
+                        await asyncio.sleep(0.05)
+                        return await dispatch(sub, attempt + 1)
+                    return {
+                        "task_id": sub.id,
+                        "question": sub.question,
+                        "agent": worker.name,
+                        "output": "",
+                        "sources": [],
+                        "confidence": 0.0,
+                        "steps": 0,
+                        "tokens": 0,
+                        "error": str(exc),
+                    }
+
+        results = await asyncio.gather(*(dispatch(sub) for sub in plan.subquestions))
+        await self._teardown_mq()
+        return await self._compose(topic, plan, results, "mq")
+
+    def _pick_worker(self) -> Any:
+        if not self.workers:
+            raise RuntimeError("no workers configured")
+        if self.bus:
+            alive = [w for w in self.workers if self.bus.alive(w.name)]
+            if not alive:
+                # Degrade: revive the least-recently-used worker rather than
+                # failing the whole run.
+                self.event_bus.emit("degrade", agent="planner", reason="all workers dead")
+                alive = self.workers
+        else:
+            alive = self.workers
+        worker = alive[self._worker_index % len(alive)]
+        self._worker_index += 1
+        return worker
+
+    # --------------------------------------------------------------- compose
+    async def _compose(
+        self,
+        topic: str,
+        plan: Plan,
+        results: List[Dict[str, Any]],
+        architecture: str,
+    ) -> ResearchResult:
+        # dedupe by task id, keeping the highest-confidence copy
+        deduped: Dict[str, Dict[str, Any]] = {}
+        for item in results:
+            key = str(item.get("task_id") or item.get("question"))
+            old = deduped.get(key)
+            if old is None or item.get("confidence", 0) > old.get("confidence", 0):
+                deduped[key] = item
+        unique = list(deduped.values())
+
+        sources = await self._canonical_sources(unique)
+        findings = [
+            {
+                "task_id": r.get("task_id"),
+                "question": r.get("question"),
+                "agent": r.get("agent"),
+                "output": r.get("output", ""),
+                "confidence": r.get("confidence", 0.0),
+                "sources": r.get("sources", []),
+            }
+            for r in unique
+        ]
+
+        writer = self._make_writer(self.run_id)
+        writer_input = {
+            "topic": topic,
+            "subquestions": [q.question for q in plan.subquestions],
+            "findings": findings,
+            "sources": sources,
+        }
+        report = await writer.compose(writer_input)
+        errors = self._verify_citations(report, sources)
+        if errors and self.settings.harness.require_citation:
+            self.event_bus.emit("citation_repair", agent="writer", errors=errors[:8])
+            repair_input = dict(writer_input)
+            repair_input["citation_errors"] = errors
+            report = await writer.compose(repair_input, repair=True)
+            errors = self._verify_citations(report, sources)
+
+        return ResearchResult(
+            topic=topic,
+            report=report,
+            plan=plan,
+            findings=findings,
+            sources=sources,
+            worker_results=results,
+            architecture=architecture,
+            citation_errors=errors,
+        )
+
+    async def _canonical_sources(self, results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        seen: Dict[str, Dict[str, Any]] = {}
+        for result in results:
+            for src in result.get("sources", []) or []:
+                url = str(src.get("url", ""))
+                if not url or url in seen:
+                    continue
+                seen[url] = {
+                    "title": src.get("title") or url,
+                    "url": url,
+                    "agent": result.get("agent", ""),
+                }
+        sources = []
+        for i, (url, item) in enumerate(seen.items(), 1):
+            item["id"] = f"S{i}"
+            sources.append(item)
+        return sources
+
+    @staticmethod
+    def _verify_citations(report: str, sources: List[Dict[str, Any]]) -> List[str]:
+        valid = {s["id"] for s in sources}
+        refs = set(re.findall(r"\[(S\d+)\]", report))
+        return sorted(refs - valid)

@@ -1,435 +1,425 @@
-"""
-BaseAgent基类
-实现Agent的基础框架，包括工具注册、ReAct循环等
+"""Base agent: ReAct loop with three deterministic guards.
+
+Guards (all implemented in code, never delegated to the model):
+
+1. **max steps** -- hard cap on ReAct iterations.
+2. **repeat detection** -- the same ``(tool, canonical arguments)`` repeated
+   more than ``repeat_limit`` times is treated as a loop; execution is skipped,
+   a warning observation is injected, and after a second warning the harness
+   forces convergence.
+3. **token budget / layered truncation** -- context is compacted before every
+   model call; when the per-task token budget is exhausted the agent is forced
+   to answer without tools.
+
+The agent also records sources from tool observations, so the writer can emit
+traceable citations and the evaluator can detect unsupported claims.
 """
 
+from __future__ import annotations
+
+import asyncio
 import json
+import re
 import time
+import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Type
-from functools import wraps
+from typing import Any, Dict, List, Optional, Tuple
 
-from openai import OpenAI
-import yaml
-from pathlib import Path
-
-from .memory import Memory, WorkingMemory, MemoryType
-from .protocol import A2AProtocol, Message, MessageType, registry
+from ..config import Settings
+from ..runtime.budget import TokenBudget
+from ..runtime.events import EventBus, MetricsCollector
+from ..runtime.llm import LLMClient, LLMResponse, ToolCall
 from ..utils.logger import get_logger
+from ..utils.tokens import count_tokens
+from .memory import Embedder, LayeredMemory, LLMSummarizer, build_embedder
+from .protocol import A2AMessage, MessageType
+from .tools import ToolRegistry
 
-logger = get_logger("BaseAgent")
-
-
-@dataclass
-class Tool:
-    """
-    工具定义
-    {
-        name: str,           # 工具名称
-        description: str,    # 工具描述
-        parameters: Dict,    # 参数定义
-        func: Callable       # 执行函数
-    }
-    """
-    name: str
-    description: str
-    parameters: Dict[str, Any]
-    func: Callable
-    
-    def to_openai_format(self) -> Dict[str, Any]:
-        """转换为OpenAI工具格式"""
-        return {
-            "type": "function",
-            "function": {
-                "name": self.name,
-                "description": self.description,
-                "parameters": self.parameters
-            }
-        }
-
-
-def tool(name: str = None, description: str = None):
-    """
-    工具注册装饰器
-    
-    用法:
-        @tool(name="search", description="搜索网络")
-        def search(query: str) -> str:
-            ...
-    """
-    def decorator(func: Callable) -> Callable:
-        # 提取函数签名作为参数定义
-        import inspect
-        sig = inspect.signature(func)
-        properties = {}
-        required = []
-        
-        for param_name, param in sig.parameters.items():
-            if param_name == 'self':
-                continue
-            param_type = "string"
-            if param.annotation == int:
-                param_type = "integer"
-            elif param.annotation == float:
-                param_type = "number"
-            elif param.annotation == bool:
-                param_type = "boolean"
-            elif param.annotation == list:
-                param_type = "array"
-            elif param.annotation == dict:
-                param_type = "object"
-                
-            properties[param_name] = {
-                "type": param_type,
-                "description": f"Parameter {param_name}"
-            }
-            if param.default == inspect.Parameter.empty:
-                required.append(param_name)
-        
-        tool_def = Tool(
-            name=name or func.__name__,
-            description=description or func.__doc__ or "",
-            parameters={
-                "type": "object",
-                "properties": properties,
-                "required": required
-            },
-            func=func
-        )
-        
-        @wraps(func)
-        def wrapper(*args, **kwargs):
-            return func(*args, **kwargs)
-        
-        # 将工具定义附加到函数上
-        wrapper._tool_def = tool_def
-        return wrapper
-    
-    return decorator
+logger = get_logger("Agent")
 
 
 @dataclass
 class AgentConfig:
-    """Agent配置"""
     name: str
     role: str
     goal: str
-    max_steps: int = 10
-    retry_times: int = 3
-    model: str = "gpt-4"
-    temperature: float = 0.7
-    max_tokens: int = 4096
+    model: str = "gpt-4o-mini"
+    temperature: float = 0.2
+    max_steps: int = 8
+    repeat_limit: int = 2
+    heartbeat_enabled: bool = True
+    persist_memory: bool = False
+
+
+@dataclass
+class AgentRunResult:
+    output: str
+    steps: int
+    tokens: int
+    tool_calls: int
+    sources: List[Dict[str, Any]] = field(default_factory=list)
+    loop_detected: bool = False
+    max_steps_reached: bool = False
+    budget_exceeded: bool = False
+    truncated: bool = False
+    confidence: float = 0.7
+    trace: List[Dict[str, Any]] = field(default_factory=list)
+
+    def to_payload(self, task_id: str = "") -> Dict[str, Any]:
+        return {
+            "task_id": task_id,
+            "result": self.output,
+            "success": bool(self.output),
+            "steps": self.steps,
+            "tokens": self.tokens,
+            "tool_calls": self.tool_calls,
+            "sources": self.sources,
+            "loop_detected": self.loop_detected,
+            "max_steps_reached": self.max_steps_reached,
+            "budget_exceeded": self.budget_exceeded,
+            "truncated": self.truncated,
+            "confidence": self.confidence,
+        }
 
 
 class BaseAgent(ABC):
-    """
-    Agent基类
-    实现ReAct循环和工具调用机制
-    """
-    
     def __init__(
         self,
         config: AgentConfig,
-        llm_config: Dict[str, Any] = None
+        settings: Settings,
+        llm: LLMClient,
+        event_bus: EventBus,
+        *,
+        run_id: str = "",
+        embedder: Optional[Embedder] = None,
     ):
-        """
-        初始化Agent
-        
-        Args:
-            config: Agent配置
-            llm_config: LLM配置
-        """
         self.config = config
         self.name = config.name
-        self.role = config.role
-        self.goal = config.goal
-        
-        # 加载LLM配置
-        self.llm_config = self._load_llm_config(llm_config)
-        
-        # 初始化组件
-        self.memory = Memory(
-            max_tokens=self.llm_config.get('max_context_tokens', 8000),
-            model=self.llm_config.get('model', 'gpt-4')
+        self.settings = settings
+        self.llm = llm
+        self.event_bus = event_bus
+        self.run_id = run_id
+        self.heartbeat_enabled = config.heartbeat_enabled
+        self.model = config.model
+        self.metrics = MetricsCollector()
+        self.event_bus.subscribe(self.metrics.observe)
+
+        self.tools = ToolRegistry(
+            settings.permissions,
+            audit_path=settings.harness.audit_file,
+            event_bus=event_bus,
         )
-        self.working_memory = WorkingMemory()
-        self.protocol = A2AProtocol(self.name)
-        
-        # 工具注册
-        self._tools: Dict[str, Tool] = {}
-        self._register_default_tools()
-        self._register_agent_tools()
-        
-        # LLM客户端
-        self.client = OpenAI(
-            api_key=self.llm_config.get('api_key'),
-            base_url=self.llm_config.get('base_url')
-        )
-        
-        # 注册到全局注册表
-        registry.register(self.name, self, self.protocol)
-        
-        # 设置系统提示
-        self._setup_system_prompt()
-        
-        logger.info(f"Initialized {self.name} with role: {self.role}")
-    
-    def _load_llm_config(self, override: Dict[str, Any] = None) -> Dict[str, Any]:
-        """从配置文件加载LLM配置"""
-        config_path = Path(__file__).parent.parent.parent / "config.yaml"
-        default_config = {
-            'base_url': 'https://api.openai.com/v1',
-            'api_key': 'your-api-key',
-            'model': 'gpt-4',
-            'max_tokens': 4096,
-            'temperature': 0.7,
-            'timeout': 120,
-            'max_context_tokens': 8000
-        }
-        
-        if config_path.exists():
-            try:
-                with open(config_path, 'r', encoding='utf-8') as f:
-                    yaml_config = yaml.safe_load(f)
-                    llm_cfg = yaml_config.get('llm', {})
-                    agent_cfg = yaml_config.get('agent', {})
-                    default_config.update(llm_cfg)
-                    default_config.update(agent_cfg)
-            except Exception as e:
-                logger.warning(f"Failed to load config: {e}")
-        
-        if override:
-            default_config.update(override)
-        
-        return default_config
-    
-    def _setup_system_prompt(self):
-        """设置系统提示"""
-        system_prompt = f"""你是 {self.role}。
-        
-目标: {self.goal}
-
-能力:
-- 理解用户请求
-- 使用可用工具完成任务
-- 通过A2A协议与其他Agent协作
-
-工作流程:
-1. 理解任务要求
-2. 选择合适的工具
-3. 执行并观察结果
-4. 根据需要调整策略
-
-响应格式:
-请按照以下格式回复:
-Thought: 你的思考过程
-Action: 工具名称
-Action Input: 工具参数(JSON格式)
-"""
-        self.memory.set_system_prompt(system_prompt)
-    
-    @abstractmethod
-    def _register_agent_tools(self):
-        """子类实现：注册Agent专属工具"""
-        pass
-    
-    def _register_default_tools(self):
-        """注册默认工具"""
-        # 通用工具可以在此添加
-        pass
-    
-    def register_tool(self, tool: Tool):
-        """手动注册工具"""
-        self._tools[tool.name] = tool
-        logger.debug(f"Registered tool: {tool.name}")
-    
-    def get_tools(self) -> List[Tool]:
-        """获取所有工具"""
-        return list(self._tools.values())
-    
-    def get_tools_for_llm(self) -> List[Dict[str, Any]]:
-        """获取LLM可用的工具格式"""
-        return [tool.to_openai_format() for tool in self._tools.values()]
-    
-    def execute_tool(self, tool_name: str, params: Dict[str, Any]) -> str:
-        """
-        执行工具
-        
-        Args:
-            tool_name: 工具名称
-            params: 参数
-            
-        Returns:
-            执行结果
-        """
-        tool = self._tools.get(tool_name)
-        if not tool:
-            return f"Error: Tool '{tool_name}' not found"
-        
-        try:
-            logger.info(f"Executing tool: {tool_name} with params: {params}")
-            result = tool.func(self, **params)
-            
-            # 记录到记忆
-            params_str = json.dumps(params, ensure_ascii=False)
-            self.memory.add_tool_call(tool_name, params_str, str(result)[:500])
-            
-            return str(result)
-        except TypeError as e:
-            # 参数不匹配
-            logger.error(f"Tool parameter error: {e}")
-            return f"Error: Parameter mismatch - {e}"
-        except Exception as e:
-            logger.error(f"Tool execution error: {e}")
-            return f"Error: {e}"
-    
-    def think(self, user_input: str) -> str:
-        """
-        让LLM进行思考，决定下一步行动
-        
-        Args:
-            user_input: 用户输入
-            
-        Returns:
-            LLM响应
-        """
-        messages = self.memory.get_context()
-        messages.append({"role": "user", "content": user_input})
-        
-        tools = self.get_tools_for_llm()
-        
-        try:
-            response = self.client.chat.completions.create(
-                model=self.llm_config.get('model', 'gpt-4'),
-                messages=messages,
-                tools=tools if tools else None,
-                temperature=self.config.temperature,
-                max_tokens=self.config.max_tokens
+        memory_path = None
+        if config.persist_memory:
+            memory_path = str(
+                __import__("pathlib").Path(settings.harness.output_dir) / "memory" / f"{self.name}"
             )
-            
-            assistant_message = response.choices[0].message
-            content = assistant_message.content or ""
-            
-            # 记录助手响应
-            self.memory.add(content, MemoryType.ASSISTANT)
-            
-            return content, assistant_message
-            
-        except Exception as e:
-            logger.error(f"LLM call error: {e}")
-            return f"Error: {e}", None
-    
-    def react_loop(self, task: str, max_steps: int = None) -> str:
-        """
-        ReAct主循环
-        Think → Act → Observe → Think...
-        
-        Args:
-            task: 任务描述
-            max_steps: 最大步数
-            
-        Returns:
-            最终结果
-        """
+        self.memory = LayeredMemory(
+            settings.memory,
+            embedder or build_embedder(settings),
+            system_prompt=self.system_prompt(),
+            summary_fn=LLMSummarizer(llm, config.model),
+            event_bus=event_bus,
+            model=config.model,
+            long_term_path=memory_path,
+            agent=self.name,
+        )
+        self.sources: List[Dict[str, Any]] = []
+        self._source_ids: set[str] = set()
+        self._register_tools()
+
+    # ------------------------------------------------------------- interface
+    def system_prompt(self) -> str:
+        lessons = ""
+        if getattr(self.settings, "lessons", None):
+            lessons = "\n历史经验（来自自进化）：\n" + "\n".join(f"- {x}" for x in self.settings.lessons[-6:])
+        return (
+            f"你是 {self.config.role}。\n"
+            f"目标：{self.config.goal}\n"
+            f"规则：只使用你有权限的工具；参数必须符合 schema；"
+            f"信息不足时明确说明，不要编造；给出结论时标注来源编号。"
+            f"{lessons}"
+        )
+
+    @abstractmethod
+    def _register_tools(self) -> None:
+        """Subclass registers its tools with ``self.add_tool``."""
+
+    def add_tool(self, func) -> None:
+        spec = getattr(func, "_tool_spec", None)
+        if spec is None:
+            raise ValueError(f"{func!r} is not decorated with @tool")
+        self.tools.register(spec)
+
+    # ------------------------------------------------------------- messaging
+    async def handle_message(self, message: A2AMessage) -> Optional[A2AMessage]:
+        if message.msg_type == MessageType.TASK_DISPATCH:
+            payload = message.payload
+            task = payload.get("task") or payload.get("question") or ""
+            task_id = str(payload.get("task_id") or message.message_id)
+            context = payload.get("context") or ""
+            if context:
+                task = f"{task}\n\n执行上下文：\n{context}"
+            result = await self.run_react(task)
+            return message.reply(MessageType.TASK_RESULT, result.to_payload(task_id))
+        if message.msg_type == MessageType.ERROR:
+            self.event_bus.emit(
+                "agent_received_error",
+                agent=self.name,
+                error=message.payload.get("error", ""),
+            )
+            return None
+        return None
+
+    # ---------------------------------------------------------------- ReAct
+    async def run_react(
+        self,
+        task: str,
+        *,
+        max_steps: Optional[int] = None,
+        token_limit: Optional[int] = None,
+    ) -> AgentRunResult:
+        started = time.perf_counter()
         max_steps = max_steps or self.config.max_steps
-        logger.info(f"[{self.name}] Starting ReAct loop for task: {task}")
-        
-        self.memory.add_user_message(task)
-        
-        for step in range(max_steps):
-            logger.info(f"[{self.name}] Step {step + 1}/{max_steps}")
-            
-            # Think
-            content, assistant_msg = self.think(task)
-            
-            if assistant_msg is None:
-                return "LLM调用失败"
-            
-            # 检查是否需要调用工具
-            if assistant_msg.tool_calls:
-                for tool_call in assistant_msg.tool_calls:
-                    tool_name = tool_call.function.name
-                    try:
-                        args = json.loads(tool_call.function.arguments)
-                    except json.JSONDecodeError:
-                        args = {}
-                    
-                    # Act
-                    logger.info(f"[{self.name}] Calling tool: {tool_name}")
-                    result = self.execute_tool(tool_name, args)
-                    
-                    # Observe - 将结果反馈给LLM
-                    self.memory.add(result, MemoryType.OBSERVATION, 
-                                  {"tool": tool_name, "step": step})
-                    
-                    # 将工具结果加入上下文
-                    messages = self.memory.get_context()
-                    messages.append({
-                        "role": "tool",
-                        "tool_call_id": tool_call.id,
-                        "content": result
-                    })
-                
-                # 继续下一轮
-                task = "Based on the tool results, continue your work."
-            else:
-                # 没有工具调用，任务完成
-                logger.info(f"[{self.name}] No more tools to call, task completed")
-                break
-        
-        # 获取最终结果
-        recent = self.memory.get_recent_items(2)
-        if recent:
-            return recent[-1].content
-        
-        return "任务完成，但未返回有效结果"
-    
-    def handle_message(self, message: Message) -> Optional[Message]:
-        """
-        处理收到的A2A消息
-        
-        Args:
-            message: 收到的消息
-            
-        Returns:
-            可选的响应消息
-        """
-        logger.info(f"[{self.name}] Handling message: {message.msg_type}")
-        
-        if message.msg_type == MessageType.TASK_ASSIGN:
-            # 执行分配的任务
-            task_content = message.content
-            task = task_content.get('task', task_content)
-            task_id = task_content.get('id', message.msg_id)
-            
-            try:
-                result = self.react_loop(str(task))
-                self.working_memory.store_result(task_id, result)
-                return message.create_response({
-                    "task_id": task_id,
-                    "result": result,
-                    "success": True
-                })
-            except Exception as e:
-                logger.error(f"Task execution error: {e}")
-                return message.create_error_response(str(e))
-        
-        elif message.msg_type == MessageType.QUERY:
-            query = message.content.get('query', message.content)
-            result = self.react_loop(str(query))
-            return message.create_response(result)
-        
-        else:
-            return message.create_response("Message type not handled")
-    
-    def receive_message(self, message: Message):
-        """接收并处理消息"""
-        response = self.handle_message(message)
-        return response
-    
-    def reset(self):
-        """重置Agent状态"""
+        budget = TokenBudget(token_limit or self.settings.harness.token_budget_per_task)
+        self.sources = []
+        self._source_ids = set()
         self.memory.clear()
-        self.working_memory.clear()
-        logger.info(f"[{self.name}] Reset complete")
+        self.memory.system_prompt = self.system_prompt()
+
+        # Long-term recall before the first turn.
+        hits = await self.memory.recall(task)
+        if hits:
+            note = "\n".join(f"- {r.content[:240]}" for r, _ in hits)
+            self.memory.append("system", f"[长期记忆召回]\n{note}")
+
+        self.memory.append("user", task)
+        trace: List[Dict[str, Any]] = []
+        repeat_counts: Dict[str, int] = {}
+        loop_detected = False
+        budget_exceeded = False
+        max_steps_reached = False
+        tool_call_count = 0
+        total_tokens = 0
+        steps_done = 0
+        final_content = ""
+        confidence = 0.7
+
+        for step in range(max_steps):
+            steps_done = step + 1
+            await self.memory.compact(reason="react_step")
+
+            messages = self.memory.get_messages()
+            if budget.exhausted:
+                budget_exceeded = True
+                self.event_bus.emit("budget_exceeded", agent=self.name, kind="token", used=budget.used)
+                final_content = await self._force_final(messages, "token budget exhausted")
+                break
+
+            response = await self._chat(messages, purpose="react", with_tools=True)
+            total_tokens += response.total_tokens
+            if not budget.charge(response.total_tokens):
+                budget_exceeded = True
+                self.event_bus.emit("budget_exceeded", agent=self.name, kind="token", used=budget.used)
+                final_content = await self._force_final(messages, "token budget exhausted")
+                break
+
+            if not response.tool_calls:
+                final_content = response.content.strip()
+                self.memory.append("assistant", final_content)
+                trace.append({"step": step + 1, "action": "final", "content": final_content[:400]})
+                break
+
+            # model asked for tools
+            assistant_message = {
+                "role": "assistant",
+                "content": response.content or "",
+                "tool_calls": [tc.to_openai() for tc in response.tool_calls],
+            }
+            self.memory.append_message(assistant_message)
+            trace.append(
+                {
+                    "step": step + 1,
+                    "action": "tool_calls",
+                    "calls": [tc.to_dict() for tc in response.tool_calls],
+                }
+            )
+
+            hard_loop = False
+            for call in response.tool_calls:
+                tool_call_count += 1
+                signature = f"{call.name}:{self._canonical(call.arguments)}"
+                repeat_counts[signature] = repeat_counts.get(signature, 0) + 1
+                if repeat_counts[signature] > self.config.repeat_limit:
+                    loop_detected = True
+                    self.event_bus.emit(
+                        "loop_detected",
+                        agent=self.name,
+                        tool=call.name,
+                        arguments=call.arguments,
+                        count=repeat_counts[signature],
+                    )
+                    observation = (
+                        "[LOOP DETECTED] 同一工具与参数已重复调用 "
+                        f"{repeat_counts[signature]} 次。不要再次调用，"
+                        "请改用其他策略，或基于已有观察直接给出结论。"
+                    )
+                    self.memory.append("tool", observation, tool_call_id=call.id)
+                    if repeat_counts[signature] > self.config.repeat_limit + 1:
+                        hard_loop = True
+                    continue
+
+                result = await self.tools.execute(
+                    self.name,
+                    call.name,
+                    call.arguments,
+                    call_id=call.id,
+                    run_id=self.run_id,
+                )
+                # Only pages actually read count as evidence.  Search result
+                # snippets are leads, not sources; including them would make
+                # citation traceability look better than it is.
+                if call.name in ("read_page", "browser_open", "browser_extract"):
+                    self._collect_sources(call.name, result.output)
+                self.memory.append("tool", result.observation(), tool_call_id=call.id)
+                trace.append(
+                    {
+                        "step": step + 1,
+                        "action": "tool_result",
+                        "tool": call.name,
+                        "ok": result.ok,
+                        "latency": round(result.latency, 4),
+                        "output": result.output[:400],
+                    }
+                )
+
+            if hard_loop:
+                self.event_bus.emit("react_forced_convergence", agent=self.name, reason="hard_loop")
+                final_content = await self._force_final(self.memory.get_messages(), "detected a hard loop")
+                break
+        else:
+            max_steps_reached = True
+            self.event_bus.emit("max_steps_reached", agent=self.name, max_steps=max_steps)
+            final_content = await self._force_final(self.memory.get_messages(), "max steps reached")
+
+        if not final_content:
+            final_content = await self._force_final(self.memory.get_messages(), "no final answer")
+        confidence = self._estimate_confidence(final_content)
+        result = AgentRunResult(
+            output=final_content,
+            steps=steps_done,
+            tokens=total_tokens,
+            tool_calls=tool_call_count,
+            sources=list(self.sources),
+            loop_detected=loop_detected,
+            max_steps_reached=max_steps_reached,
+            budget_exceeded=budget_exceeded,
+            truncated=self.metrics.counters.get("context_truncations", 0) > 0,
+            confidence=confidence,
+            trace=trace,
+        )
+        self.event_bus.emit(
+            "agent_finished",
+            agent=self.name,
+            steps=steps_done,
+            tokens=total_tokens,
+            tool_calls=tool_call_count,
+            loop_detected=loop_detected,
+            sources=len(self.sources),
+            latency=time.perf_counter() - started,
+        )
+        return result
+
+    async def _chat(self, messages: List[Dict[str, Any]], *, purpose: str, with_tools: bool) -> LLMResponse:
+        tools = self.tools.schemas(self.name) if with_tools else None
+        response = await self.llm.chat(
+            messages,
+            tools=tools,
+            agent=self.name,
+            purpose=purpose,
+            model=self.model,
+            temperature=self.config.temperature,
+        )
+        self.event_bus.emit(
+            "llm_call",
+            agent=self.name,
+            purpose=purpose,
+            model=response.model,
+            prompt_tokens=response.prompt_tokens,
+            completion_tokens=response.completion_tokens,
+            total_tokens=response.total_tokens,
+            cost_usd=response.cost_usd,
+            latency=response.latency,
+            tool_calls=[c.name for c in response.tool_calls],
+        )
+        return response
+
+    async def _force_final(self, messages: List[Dict[str, Any]], reason: str) -> str:
+        self.event_bus.emit("forced_final", agent=self.name, reason=reason)
+        messages = list(messages)
+        messages.append(
+            {
+                "role": "user",
+                "content": (
+                    f"[HARNESS] 收敛原因：{reason}。不要再调用任何工具。"
+                    "请基于当前已有信息给出最终答案；信息不足时明确标注不确定之处，"
+                    "并用 [S1] 形式标注来源。"
+                ),
+            }
+        )
+        response = await self._chat(messages, purpose="final", with_tools=False)
+        content = response.content.strip()
+        if content:
+            self.memory.append("assistant", content)
+        return content
+
+    # -------------------------------------------------------------- sources
+    def _collect_sources(self, tool_name: str, output: str) -> None:
+        data = None
+        try:
+            data = json.loads(output)
+        except Exception:
+            return
+        items: List[Dict[str, Any]] = []
+        if isinstance(data, dict):
+            if isinstance(data.get("results"), list):
+                items = data["results"]
+            elif data.get("url"):
+                items = [data]
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            url = str(item.get("url", ""))
+            title = str(item.get("title", "") or url)
+            if not url or url in self._source_ids:
+                continue
+            self._source_ids.add(url)
+            sid = f"S{len(self.sources) + 1}"
+            self.sources.append({"id": sid, "title": title, "url": url, "tool": tool_name})
+
+    @staticmethod
+    def _canonical(args: Dict[str, Any]) -> str:
+        try:
+            return json.dumps(args, sort_keys=True, ensure_ascii=False, default=str)
+        except Exception:
+            return str(args)
+
+    @staticmethod
+    def _estimate_confidence(text: str) -> float:
+        match = re.search(r"置信度[:：]\s*(0?\.\d+|1(?:\.0+)?|[01])", text)
+        if match:
+            try:
+                return max(0.0, min(1.0, float(match.group(1))))
+            except ValueError:
+                pass
+        lower = text.lower()
+        if any(word in lower for word in ["不确定", "没有足够", "无法确认", "insufficient"]):
+            return 0.45
+        return 0.72
+
+    def memory_snapshot(self) -> Dict[str, Any]:
+        return self.memory.snapshot()
+
+    def tool_names(self) -> List[str]:
+        return self.tools.names()
