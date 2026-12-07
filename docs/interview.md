@@ -218,8 +218,8 @@ ReAct 三层闸全部是确定性代码：最大步数、重复模式检测（�
 
 **实现**：
 - `LLMSettings.tiers`：easy/medium/hard 各自配置 `provider / base_url / api_key / model / tool_model`；
-- `RoutingLLM` 按 `tier` 选择底层客户端；默认 easy/medium 走 DeepSeek，hard 走智谱 GLM-4.5-Flash；
-- `tier_active()` 做跨 Provider Key 隔离：智谱 tier 不会误用 DeepSeek Key；ZHIPU Key 缺失时 hard 自动回退 `deepseek-v4-pro`；
+- `RoutingLLM` 按 `tier` 选择底层客户端；默认 easy/medium 走 `deepseek-flash`，hard/高级调研走 `deepseek-v4-pro`；
+- `tier_active()` 做跨 Provider Key 隔离：未来换成智谱/OpenAI 时，缺少对应 Key 的 tier 自动回退默认 provider，不会误用别的 Key；
 - `ModelRouter` 用确定性特征分类（长度、复杂词、简单词、问句数量、技术信号），不额外调用 LLM；
 - 工具型 Agent 走 `tool_model`；当前账号的 DeepSeek 两个模型都支持工具调用；
 - Planner/Writer 无工具调用，可以走更强的推理模型；
@@ -276,7 +276,7 @@ python run_demo.py --scenario evolution   # 自进化 A/B
 - 当前网络下 DuckDuckGo 直连会超时，真实搜索推荐 Tavily Key；GitHub/arXiv API 与 Playwright 浏览器自动化已实测通过。
 - 当前机器的 OpenAI Key 返回 401 且 `api.openai.com` 连接超时；DeepSeek 端点可达，因此默认走 DeepSeek。换网络/Key 后可在 `config.yaml` 切回 OpenAI。
 - 本账号可用的 DeepSeek 模型是 `deepseek-flash` 与 `deepseek-v4-pro`（两者都实测支持 function calling）；`tool_model` 用于换 Provider 时显式指定工具模型。
-- Embedding 默认 `local`（零 Key）；最省事的是智谱 `embedding-3`（复用 ZHIPU Key，1024 维，¥0.5/M tokens）；免费可选 Jina（10M 一次性）或 SiliconFlow BGE-M3（需实名）。
+- Embedding 默认 `local`（零 Key）；免费可选 Jina（10M 一次性）或 SiliconFlow BGE-M3（需实名）；有智谱 Key 时可用 `embedding-3`（1024 维，¥0.5/M tokens）。
 - LangGraph 后端用 MemorySaver 做对照；持久化恢复是自研 SQLite checkpointer。
 - 自进化只改策略（Playbook），不改代码；A/B 套件小，生产需要更大评测集和在线反馈。
 - 如果被追问企业级差距：可观测性、鉴权、多租户、跨机队列、灰度发布、真实用户反馈，这些是下一步。

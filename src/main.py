@@ -310,7 +310,8 @@ async def check_llm(settings) -> int:
     print("=" * 70)
 
     # Fail fast: this is a connectivity probe, not a production call.
-    settings.llm.timeout = min(settings.llm.timeout, 20.0)
+    # v4-pro is a reasoning model and can take >20s; 30s avoids false alarms.
+    settings.llm.timeout = min(settings.llm.timeout, 30.0)
     settings.llm.max_retries = 0
     try:
         llm = build_llm(settings)

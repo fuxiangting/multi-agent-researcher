@@ -17,8 +17,8 @@ llm:
   model: "deepseek-flash"
   planner_model: "deepseek-v4-pro"
   worker_model: "deepseek-flash"
-  # Difficulty-aware routing: default DeepSeek for easy/medium, Zhipu for hard.
-  # If ZHIPU_API_KEY is missing, hard falls back to deepseek-v4-pro.
+  # Difficulty-aware routing: DeepSeek only by default.
+  # easy/medium -> deepseek-flash; hard/advanced research -> deepseek-v4-pro.
   easy_model: "deepseek-flash"
   medium_model: "deepseek-flash"
   hard_model: "deepseek-v4-pro"
@@ -36,10 +36,16 @@ llm:
   completion_price: 0.60
 
   # ---------------------------------------------------------------------------
-  # Per-difficulty providers.  Each tier can point at a different API.
-  # Default: easy/medium -> DeepSeek; hard -> Zhipu GLM-4.5-Flash.
-  # If ZHIPU_API_KEY is empty, the hard tier is inactive and falls back to
-  # deepseek-v4-pro (no 401, no silent cross-provider key reuse).
+  # Per-difficulty providers.  Default is DeepSeek for every tier.
+  # easy/medium -> deepseek-flash; hard/advanced research -> deepseek-v4-pro.
+  # To use Zhipu for hard instead, replace the hard block with:
+  #   provider: "zhipu"
+  #   base_url: "https://open.bigmodel.cn/api/paas/v4"
+  #   api_key: "${ZHIPU_API_KEY}"
+  #   model: "glm-4.5-flash"
+  #   tool_model: "glm-4-flash"
+  # If a cross-provider tier has no key it is inactive and falls back to the
+  # default provider's hard_model, so a missing key never causes a 401.
   # ---------------------------------------------------------------------------
   tiers:
     easy:
@@ -53,15 +59,16 @@ llm:
       api_key: "${DEEPSEEK_API_KEY}"
       model: "deepseek-flash"
     hard:
-      provider: "zhipu"
-      base_url: "https://open.bigmodel.cn/api/paas/v4"
-      api_key: "${ZHIPU_API_KEY}"
-      model: "glm-4.5-flash"
-      tool_model: "glm-4-flash"
+      provider: "deepseek"
+      base_url: "https://api.deepseek.com/v1"
+      api_key: "${DEEPSEEK_API_KEY}"
+      model: "deepseek-v4-pro"
+      tool_model: "deepseek-v4-pro"
 
 embedding:
   # Zero-key default.  For better semantic recall, the most convenient option
-  # is Zhipu embedding-3 with the same ZHIPU_API_KEY already used by hard tier:
+  # is Jina (EMBEDDING_API_KEY, free 10M tokens one-time), or Zhipu
+  # embedding-3 if you have a ZHIPU_API_KEY:
   #
   # provider: openai
   # base_url: "https://open.bigmodel.cn/api/paas/v4"
@@ -69,9 +76,6 @@ embedding:
   # model: "embedding-3"
   # dim: 1024
   # send_dimensions: true
-  #
-  # Alternatives: Jina (EMBEDDING_API_KEY, free 10M tokens one-time) or
-  # SiliconFlow BAAI/bge-m3 (free, real-name required).
   provider: local          # auto | openai | local
   model: "text-embedding-3-small"
   base_url: ""
