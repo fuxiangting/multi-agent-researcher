@@ -29,6 +29,7 @@ from ..runtime.events import EventBus
 from ..runtime.graph import WorkflowGraph
 from ..runtime.harness import HarnessRuntime
 from ..runtime.llm import MockLLM, MockContext, LLMResponse, mock_final, mock_tool
+from ..runtime.model_router import ModelRouter
 from . import fixtures
 
 
@@ -75,6 +76,8 @@ async def run_research_demo(base: Settings, topic: str = "RAG 技术最新进展
         f"topic: {topic}",
         f"plan source: {result.plan.source}; subquestions: {len(result.plan.subquestions)}",
         "subquestions: " + " | ".join(q.question for q in result.plan.subquestions),
+        "routing: "
+        + " | ".join(f"{q.id}:{q.difficulty}->{q.model}" for q in result.plan.subquestions),
         f"A2A messages: {len(a2a)} sent, {len(heartbeats)} heartbeats",
         f"tool calls: {len(tools)}; sources: {len(result.sources)}; citation errors: {len(result.citation_errors)}",
         f"worker results: {[(w.get('agent'), w.get('tokens'), w.get('steps')) for w in result.worker_results]}",
@@ -95,6 +98,45 @@ async def run_research_demo(base: Settings, topic: str = "RAG 技术最新进展
         and not result.citation_errors
     )
     return ScenarioResult("多 Agent 调研（Planner → 并行 Worker → Writer）", passed, lines)
+
+
+# ---------------------------------------------------------------------------
+# 1b. difficulty-aware model routing
+# ---------------------------------------------------------------------------
+
+async def run_routing_demo(base: Settings) -> ScenarioResult:
+    settings = copy.deepcopy(base)
+    settings.llm.difficulty_routing = True
+    settings.llm.tiers = {}  # show the model-tier mapping without provider overrides
+    settings.llm.easy_model = "gpt-4o-mini"
+    settings.llm.medium_model = "gpt-4o-mini"
+    settings.llm.hard_model = "gpt-4o"  # illustrative; set to a model you can access
+    router = ModelRouter(settings)
+    samples = [
+        ("RAG 是什么？", "question"),
+        ("对比 BM25 与向量检索的架构取舍，并说明为什么这样设计", "question"),
+        (
+            "设计一个支持幂等、心跳、崩溃恢复的多 Agent 编排系统，"
+            "并说明并发竞态、一致性验证和成本上限如何落地",
+            "plan",
+        ),
+    ]
+    lines = []
+    difficulties = set()
+    for text, kind in samples:
+        route = router.classify(text, kind)
+        difficulties.add(route.difficulty)
+        lines.append(
+            f"[{route.difficulty}] score={route.score:.2f} model={route.model} kind={kind}"
+        )
+        lines.append(f"  question: {text}")
+        lines.append(f"  reasons : {route.reasons}")
+    lines.append("")
+    lines.append("规则：easy/medium 用便宜模型，hard/planning 用强模型；阈值可在 config.yaml 调整。")
+    passed = {"easy", "medium", "hard"} <= difficulties and any(
+        router.classify(text, kind).model == settings.llm.hard_model for text, kind in samples
+    )
+    return ScenarioResult("模型路由：按问题难度选择 easy/medium/hard 模型", passed, lines)
 
 
 # ---------------------------------------------------------------------------

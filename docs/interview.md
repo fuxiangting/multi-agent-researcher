@@ -212,6 +212,31 @@ ReAct 三层闸全部是确定性代码：最大步数、重复模式检测（�
 
 **诚实**：离线 mock 的成本是估算值；真实成本取决于模型价格和 token 用量。
 
+### Q18：能不能接 DeepSeek？不同难度能不能走不同 API？
+
+**结论**：可以。DeepSeek 是 OpenAI 兼容接口，项目把它做成「按难度分层 + 每层独立 Provider」。
+
+**实现**：
+- `LLMSettings.tiers`：easy/medium/hard 各自配置 `provider / base_url / api_key / model / tool_model`；
+- `RoutingLLM` 按 `tier` 选择底层客户端，所以 easy 可以接 DeepSeek、hard 可以接 OpenAI；
+- `ModelRouter` 用确定性特征分类（长度、复杂词、简单词、问句数量、技术信号），不额外调用 LLM；
+- 工具型 Agent 走 `tool_model`：不同 Provider/model 的 function calling 支持不同，用 `tool_model` 显式隔离；当前账号的 `deepseek-flash` / `deepseek-v4-pro` 都支持工具调用；
+- Planner/Writer 无工具调用，可以走 reasoner；
+- `--check-llm` 会对 default/easy/medium/hard 各发一个极小请求验证连通性。
+
+**为什么这么做**：简单问题用便宜模型控制成本，复杂规划/综合用强模型；把“模型能力”和“工具兼容性”分开配置，避免一个 tier 的模型不支持 function calling 拖垮整条链路。
+
+**本机验证**：现有 Key 实际是 DeepSeek Key，可用模型是 `deepseek-flash` / `deepseek-v4-pro`；`--check-llm` 四个层级全部通过；真实 Searcher 用 `deepseek-flash` + `github_search` / `arxiv_search` / `browser_open` 跑通，5 步约 14k tokens，输出 6 条带 URL 的结论。
+
+### Q19：能不能查 GitHub、学术论文？
+
+**结论**：可以，三条真实来源：
+- `github_search`：GitHub Search API，返回仓库名、URL、star、语言、更新时间；未登录约 10 次/分钟，`GITHUB_TOKEN` 可提高限额；
+- `arxiv_search`：arXiv Atom API，返回论文标题、作者、摘要、arXiv 链接；
+- `search` 的 `include_domains`：Tavily 支持限定 `["github.com"]` / `["arxiv.org"]`，DuckDuckGo 会拼 `site:`。
+
+**演示/验证**：`python -m src.main --check-sources` 会实际请求三类来源（不需要 LLM Key）。本机实测 Tavily、GitHub、arXiv 都返回 200。
+
 ---
 
 ## 五、演示脚本（3 分钟版）
@@ -219,6 +244,7 @@ ReAct 三层闸全部是确定性代码：最大步数、重复模式检测（�
 ```bash
 conda activate ma-researcher
 python run_demo.py --scenario research    # 多 Agent 调研 + 引用 + 评测
+python run_demo.py --scenario routing     # 按难度选择模型
 python run_demo.py --scenario a2a         # 幂等/schema/心跳
 python run_demo.py --scenario loop        # ReAct 三层闸
 python run_demo.py --scenario memory      # 三级记忆 + FAISS
@@ -230,12 +256,13 @@ python run_demo.py --scenario evolution   # 自进化 A/B
 演示时强调：
 
 1. `research` 的输出里每个结论带 `[S#]`，评测里 citation=1.00；
-2. `a2a` 里同一 `message_id` 只执行 1 次；
-3. `loop` 里重复工具调用被代码拦截，不是靠 Prompt；
-4. `memory` 里 2187 token 压到约 600，近期消息保留；
-5. `software` 里 Reviewer 真的跑测试，第一次 fail、第二次 pass；
-6. `recovery` 里失败节点的 checkpoint 与 resume；
-7. `evolution` 里 v0→v1 的数字变化与成本阈值。
+2. `routing` 里 easy/medium/hard 分别命中不同模型；
+3. `a2a` 里同一 `message_id` 只执行 1 次；
+4. `loop` 里重复工具调用被代码拦截，不是靠 Prompt；
+5. `memory` 里 2187 token 压到约 600，近期消息保留；
+6. `software` 里 Reviewer 真的跑测试，第一次 fail、第二次 pass；
+7. `recovery` 里失败节点的 checkpoint 与 resume；
+8. `evolution` 里 v0→v1 的数字变化与成本阈值。
 
 ---
 
@@ -245,7 +272,10 @@ python run_demo.py --scenario evolution   # 自进化 A/B
 - 离线数字来自 3 条 fixture 主题，用于证明闭环，不代表真实模型效果。
 - A2A 是简化版，不是 Google 标准；消息队列是单机 asyncio，不是分布式 MQ。
 - `code_exec` 是工程护栏，不是强安全沙箱。
-- 当前网络下 DuckDuckGo 直连会超时，真实搜索推荐 Tavily Key；Playwright 浏览器自动化已实测通过。
+- 当前网络下 DuckDuckGo 直连会超时，真实搜索推荐 Tavily Key；GitHub/arXiv API 与 Playwright 浏览器自动化已实测通过。
+- 当前机器的 OpenAI Key 返回 401 且 `api.openai.com` 连接超时；DeepSeek 端点可达，因此默认走 DeepSeek。换网络/Key 后可在 `config.yaml` 切回 OpenAI。
+- 本账号可用的 DeepSeek 模型是 `deepseek-flash` 与 `deepseek-v4-pro`（两者都实测支持 function calling）；`tool_model` 用于换 Provider 时显式指定工具模型。
+- DeepSeek 不提供 embedding，默认 `embedding.provider: local`；需要更好语义召回时配置独立 embedding 端点。
 - LangGraph 后端用 MemorySaver 做对照；持久化恢复是自研 SQLite checkpointer。
 - 自进化只改策略（Playbook），不改代码；A/B 套件小，生产需要更大评测集和在线反馈。
 - 如果被追问企业级差距：可观测性、鉴权、多租户、跨机队列、灰度发布、真实用户反馈，这些是下一步。

@@ -30,6 +30,7 @@ from src.demo.scenarios import ScenarioResult
 
 SCENARIOS: Dict[str, Callable[..., Awaitable[ScenarioResult]]] = {
     "research": scenarios.run_research_demo,
+    "routing": scenarios.run_routing_demo,
     "a2a": scenarios.run_a2a_demo,
     "memory": scenarios.run_memory_demo,
     "loop": scenarios.run_loop_demo,
@@ -41,7 +42,7 @@ SCENARIOS: Dict[str, Callable[..., Awaitable[ScenarioResult]]] = {
 }
 
 ORDER = [
-    "research", "a2a", "memory", "loop", "recovery",
+    "research", "routing", "a2a", "memory", "loop", "recovery",
     "software", "langgraph", "baseline", "evolution",
 ]
 

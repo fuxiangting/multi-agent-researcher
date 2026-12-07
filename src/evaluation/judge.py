@@ -104,7 +104,7 @@ class HeuristicJudge:
 class LLMJudge:
     """LLM-as-Judge with the heuristic as a deterministic fallback."""
 
-    def __init__(self, llm, fallback: Optional[HeuristicJudge] = None, model: str = "gpt-4o-mini"):
+    def __init__(self, llm, fallback: Optional[HeuristicJudge] = None, model: str = ""):
         self.llm = llm
         self.fallback = fallback or HeuristicJudge()
         self.model = model
@@ -129,7 +129,8 @@ class LLMJudge:
                 [{"role": "user", "content": prompt}],
                 agent="judge",
                 purpose="judge",
-                model=self.model,
+                model=self.model or None,
+                tier="medium",
                 temperature=0.0,
                 max_tokens=300,
             )

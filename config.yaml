@@ -7,22 +7,65 @@
 mode: auto
 
 llm:
-  # OPENAI_BASE_URL env var overrides this when set
-  base_url: "https://api.openai.com/v1"
-  api_key: "${OPENAI_API_KEY}"
-  model: "gpt-4o-mini"
-  planner_model: "gpt-4o"
-  worker_model: "gpt-4o-mini"
+  # The default provider is DeepSeek (OpenAI-compatible).  To use OpenAI
+  # instead, set provider: openai and fill OPENAI_API_KEY / OPENAI_BASE_URL.
+  provider: "deepseek"
+  base_url: "https://api.deepseek.com/v1"
+  # DEEPSEEK_API_KEY is preferred; OPENAI_API_KEY is used as a fallback for
+  # setups whose only key is a DeepSeek key.
+  api_key: "${DEEPSEEK_API_KEY}"
+  model: "deepseek-flash"
+  planner_model: "deepseek-v4-pro"
+  worker_model: "deepseek-flash"
+  # Difficulty-aware routing: easy/medium use flash, hard uses v4-pro.
+  easy_model: "deepseek-flash"
+  medium_model: "deepseek-flash"
+  hard_model: "deepseek-v4-pro"
+  tool_model: ""
+  difficulty_routing: true
+  easy_threshold: 0.30
+  hard_threshold: 0.60
+  # Optional global model for tool-calling agents (falls back to worker_model)
+  tool_model: ""
   temperature: 0.2
   max_tokens: 4096
   timeout: 120
+  max_retries: 1
   # USD per 1M tokens, used only for the cost estimate
   prompt_price: 0.15
   completion_price: 0.60
 
+  # ---------------------------------------------------------------------------
+  # Per-difficulty providers.  Each tier can point at a different API.
+  # DeepSeek is OpenAI-compatible; hard uses reasoner for planning/writing and
+  # falls back to chat for tool-calling agents (reasoner's function calling is
+  # unreliable).  Swap base_url/api_key/model to mix DeepSeek + OpenAI.
+  # ---------------------------------------------------------------------------
+  tiers:
+    easy:
+      provider: "deepseek"
+      base_url: "https://api.deepseek.com/v1"
+      api_key: "${DEEPSEEK_API_KEY}"
+      model: "deepseek-flash"
+    medium:
+      provider: "deepseek"
+      base_url: "https://api.deepseek.com/v1"
+      api_key: "${DEEPSEEK_API_KEY}"
+      model: "deepseek-flash"
+    hard:
+      provider: "deepseek"
+      base_url: "https://api.deepseek.com/v1"
+      api_key: "${DEEPSEEK_API_KEY}"
+      model: "deepseek-v4-pro"
+      tool_model: "deepseek-v4-pro"
+
 embedding:
-  provider: auto          # auto | openai | local
+  # DeepSeek does not provide embeddings.  local keeps FAISS memory working.
+  # For better semantic recall, set provider: openai plus an embedding endpoint.
+  provider: local          # auto | openai | local
   model: "text-embedding-3-small"
+  base_url: ""
+  api_key: ""
   dim: 256                # local hash embedding dimension
 
 search:
@@ -65,10 +108,10 @@ harness:
 # Tool permission matrix.  A dangerous tool (code_exec, DB write, file write)
 # must be granted explicitly; "*" never grants a dangerous tool.
 permissions:
-  searcher: ["search", "read_page", "browser_open", "browser_extract", "note_finding", "http_request"]
+  searcher: ["search", "github_search", "arxiv_search", "read_page", "browser_open", "browser_extract", "note_finding", "http_request"]
   reader: ["read_page", "browser_open", "browser_extract", "extract_claims", "http_request"]
   writer: ["save_report", "verify_citation", "extract_claims"]
-  solo_agent: ["search", "read_page", "browser_open", "extract_claims"]
+  solo_agent: ["search", "github_search", "arxiv_search", "read_page", "browser_open", "extract_claims"]
   coder: ["code_exec", "write_file", "read_file", "query_sqlite", "inspect_schema"]
   architect: ["read_file", "write_file", "query_sqlite", "inspect_schema", "extract_claims"]
   reviewer: ["read_file", "code_exec", "query_sqlite", "verify_citation", "extract_claims"]

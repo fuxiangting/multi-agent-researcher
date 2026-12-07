@@ -30,6 +30,7 @@ from ..config import Settings
 from ..runtime.budget import TokenBudget
 from ..runtime.events import EventBus, MetricsCollector
 from ..runtime.llm import LLMClient, LLMResponse, ToolCall
+from ..runtime.model_router import ModelRouter
 from ..utils.logger import get_logger
 from ..utils.tokens import count_tokens
 from .memory import Embedder, LayeredMemory, LLMSummarizer, build_embedder
@@ -64,6 +65,8 @@ class AgentRunResult:
     budget_exceeded: bool = False
     truncated: bool = False
     confidence: float = 0.7
+    model: str = ""
+    tier: str = ""
     trace: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_payload(self, task_id: str = "") -> Dict[str, Any]:
@@ -80,6 +83,8 @@ class AgentRunResult:
             "budget_exceeded": self.budget_exceeded,
             "truncated": self.truncated,
             "confidence": self.confidence,
+            "model": self.model,
+            "tier": self.tier,
         }
 
 
@@ -102,6 +107,7 @@ class BaseAgent(ABC):
         self.run_id = run_id
         self.heartbeat_enabled = config.heartbeat_enabled
         self.model = config.model
+        self.model_router = ModelRouter(settings)
         self.metrics = MetricsCollector()
         self.event_bus.subscribe(self.metrics.observe)
 
@@ -161,7 +167,9 @@ class BaseAgent(ABC):
             context = payload.get("context") or ""
             if context:
                 task = f"{task}\n\n执行上下文：\n{context}"
-            result = await self.run_react(task)
+            model = payload.get("model") or None
+            tier = payload.get("tier") or None
+            result = await self.run_react(task, model=model, tier=tier)
             return message.reply(MessageType.TASK_RESULT, result.to_payload(task_id))
         if message.msg_type == MessageType.ERROR:
             self.event_bus.emit(
@@ -179,9 +187,24 @@ class BaseAgent(ABC):
         *,
         max_steps: Optional[int] = None,
         token_limit: Optional[int] = None,
+        model: Optional[str] = None,
+        tier: Optional[str] = None,
     ) -> AgentRunResult:
         started = time.perf_counter()
         max_steps = max_steps or self.config.max_steps
+        route = self.model_router.classify(task, "react")
+        active_tier = tier or (route.difficulty if route.difficulty != "disabled" else "")
+        active_model = model or route.model
+        self.event_bus.emit(
+            "model_routed",
+            agent=self.name,
+            tier=active_tier,
+            difficulty=route.difficulty,
+            model=active_model,
+            score=route.score,
+            reasons=route.reasons,
+            explicit=bool(model),
+        )
         budget = TokenBudget(token_limit or self.settings.harness.token_budget_per_task)
         self.sources = []
         self._source_ids = set()
@@ -214,15 +237,21 @@ class BaseAgent(ABC):
             if budget.exhausted:
                 budget_exceeded = True
                 self.event_bus.emit("budget_exceeded", agent=self.name, kind="token", used=budget.used)
-                final_content = await self._force_final(messages, "token budget exhausted")
+                final_content = await self._force_final(
+                    messages, "token budget exhausted", model=active_model, tier=active_tier
+                )
                 break
 
-            response = await self._chat(messages, purpose="react", with_tools=True)
+            response = await self._chat(
+                messages, purpose="react", with_tools=True, model=active_model, tier=active_tier
+            )
             total_tokens += response.total_tokens
             if not budget.charge(response.total_tokens):
                 budget_exceeded = True
                 self.event_bus.emit("budget_exceeded", agent=self.name, kind="token", used=budget.used)
-                final_content = await self._force_final(messages, "token budget exhausted")
+                final_content = await self._force_final(
+                    messages, "token budget exhausted", model=active_model, tier=active_tier
+                )
                 break
 
             if not response.tool_calls:
@@ -277,10 +306,13 @@ class BaseAgent(ABC):
                     call_id=call.id,
                     run_id=self.run_id,
                 )
-                # Only pages actually read count as evidence.  Search result
-                # snippets are leads, not sources; including them would make
-                # citation traceability look better than it is.
-                if call.name in ("read_page", "browser_open", "browser_extract"):
+                # Pages actually read and structured repository/paper results
+                # count as evidence.  Generic search snippets are only leads,
+                # so they are excluded to keep citation traceability honest.
+                if call.name in (
+                    "read_page", "browser_open", "browser_extract",
+                    "github_search", "arxiv_search",
+                ):
                     self._collect_sources(call.name, result.output)
                 self.memory.append("tool", result.observation(), tool_call_id=call.id)
                 trace.append(
@@ -296,15 +328,24 @@ class BaseAgent(ABC):
 
             if hard_loop:
                 self.event_bus.emit("react_forced_convergence", agent=self.name, reason="hard_loop")
-                final_content = await self._force_final(self.memory.get_messages(), "detected a hard loop")
+                final_content = await self._force_final(
+                    self.memory.get_messages(), "detected a hard loop",
+                    model=active_model, tier=active_tier,
+                )
                 break
         else:
             max_steps_reached = True
             self.event_bus.emit("max_steps_reached", agent=self.name, max_steps=max_steps)
-            final_content = await self._force_final(self.memory.get_messages(), "max steps reached")
+            final_content = await self._force_final(
+                self.memory.get_messages(), "max steps reached",
+                model=active_model, tier=active_tier,
+            )
 
         if not final_content:
-            final_content = await self._force_final(self.memory.get_messages(), "no final answer")
+            final_content = await self._force_final(
+                self.memory.get_messages(), "no final answer",
+                model=active_model, tier=active_tier,
+            )
         confidence = self._estimate_confidence(final_content)
         result = AgentRunResult(
             output=final_content,
@@ -317,6 +358,8 @@ class BaseAgent(ABC):
             budget_exceeded=budget_exceeded,
             truncated=self.metrics.counters.get("context_truncations", 0) > 0,
             confidence=confidence,
+            model=active_model,
+            tier=active_tier,
             trace=trace,
         )
         self.event_bus.emit(
@@ -327,25 +370,38 @@ class BaseAgent(ABC):
             tool_calls=tool_call_count,
             loop_detected=loop_detected,
             sources=len(self.sources),
+            model=active_model,
+            tier=active_tier,
             latency=time.perf_counter() - started,
         )
         return result
 
-    async def _chat(self, messages: List[Dict[str, Any]], *, purpose: str, with_tools: bool) -> LLMResponse:
+    async def _chat(
+        self,
+        messages: List[Dict[str, Any]],
+        *,
+        purpose: str,
+        with_tools: bool,
+        model: Optional[str] = None,
+        tier: Optional[str] = None,
+    ) -> LLMResponse:
         tools = self.tools.schemas(self.name) if with_tools else None
         response = await self.llm.chat(
             messages,
             tools=tools,
             agent=self.name,
             purpose=purpose,
-            model=self.model,
+            model=model or self.model,
             temperature=self.config.temperature,
+            tier=tier,
         )
         self.event_bus.emit(
             "llm_call",
             agent=self.name,
             purpose=purpose,
             model=response.model,
+            provider=response.provider,
+            tier=response.tier or (tier or ""),
             prompt_tokens=response.prompt_tokens,
             completion_tokens=response.completion_tokens,
             total_tokens=response.total_tokens,
@@ -355,7 +411,14 @@ class BaseAgent(ABC):
         )
         return response
 
-    async def _force_final(self, messages: List[Dict[str, Any]], reason: str) -> str:
+    async def _force_final(
+        self,
+        messages: List[Dict[str, Any]],
+        reason: str,
+        *,
+        model: Optional[str] = None,
+        tier: Optional[str] = None,
+    ) -> str:
         self.event_bus.emit("forced_final", agent=self.name, reason=reason)
         messages = list(messages)
         messages.append(
@@ -368,7 +431,7 @@ class BaseAgent(ABC):
                 ),
             }
         )
-        response = await self._chat(messages, purpose="final", with_tools=False)
+        response = await self._chat(messages, purpose="final", with_tools=False, model=model, tier=tier)
         content = response.content.strip()
         if content:
             self.memory.append("assistant", content)

@@ -13,7 +13,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -56,6 +58,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-evaluate", dest="evaluate", action="store_false")
     parser.add_argument("--playbook", help="path to a playbook JSON (self-evolution policy)")
     parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    parser.add_argument(
+        "--check-sources",
+        action="store_true",
+        help="check Tavily / GitHub / arXiv connectivity without calling the LLM",
+    )
+    parser.add_argument(
+        "--check-llm",
+        action="store_true",
+        help="send a tiny request to each configured difficulty tier (default/easy/medium/hard)",
+    )
     parser.add_argument("--list-runs", action="store_true", help="list persisted runs")
     parser.add_argument("--demo", action="store_true", help="point to run_demo.py")
     parser.add_argument("--output", default="", help="override output directory")
@@ -71,6 +83,11 @@ async def run(args: argparse.Namespace) -> int:
         settings.harness.trace_dir = str(Path(args.output) / "traces")
         settings.harness.audit_file = str(Path(args.output) / "audit.jsonl")
         settings.ensure_dirs()
+
+    if args.check_sources:
+        return await check_sources(settings)
+    if args.check_llm:
+        return await check_llm(settings)
 
     if settings.resolved_mode == "real" and not settings.llm.api_key:
         print("[FATAL] real mode needs OPENAI_API_KEY; use --offline for the deterministic demo.")
@@ -136,6 +153,137 @@ async def run(args: argparse.Namespace) -> int:
             print("\n" + report.format_markdown())
         print(f"\nrun_id: {result.run_id}")
     return 0 if (report is None or report.success) else 1
+
+
+async def check_sources(settings) -> int:
+    """Live connectivity check for search sources; does not touch the LLM."""
+    from src.tools.arxiv_search import make_arxiv_search_tool
+    from src.tools.github_search import make_github_search_tool
+    from src.tools.search import make_search_tool
+
+    # Source checks are independent of the LLM mode; force the real search
+    # path even if the LLM has no key yet.
+    settings.mode = "real"
+    print("=" * 70)
+    print("source check")
+    print(f"mode              : {settings.resolved_mode}")
+    print(f"tavily key        : {'set' if settings.search.tavily_api_key else 'missing'}")
+    print(f"github token      : {'set' if os.environ.get('GITHUB_TOKEN') else 'not set (10 req/min)'}")
+    print("=" * 70)
+
+    failures = 0
+    search = make_search_tool(settings)
+
+    async def run_search(label: str, query: str, domains=None):
+        nonlocal failures
+        try:
+            result = await search(query, 3, include_domains=domains)
+            results = result.get("results", [])
+            print(f"\n[{label}] provider={result.get('provider')} results={len(results)}")
+            for item in results[:3]:
+                print(f"  - {item.get('title', '')[:80]}")
+                print(f"    {item.get('url', '')}")
+            if not results:
+                failures += 1
+        except Exception as exc:  # noqa: BLE001
+            failures += 1
+            print(f"\n[{label}] ERROR: {type(exc).__name__}: {exc}")
+
+    if settings.search.tavily_api_key:
+        await run_search("tavily general", "RAG retrieval augmented generation")
+        await run_search("tavily github.com", "vllm paged attention", ["github.com"])
+        await run_search("tavily arxiv.org", "retrieval augmented generation survey", ["arxiv.org"])
+    else:
+        print("\n[tavily] skipped: TAVILY_API_KEY not set (put it in .env)")
+
+    try:
+        github = make_github_search_tool(settings)
+        result = await github("multi-agent framework", 3)
+        print(f"\n[github api] results={len(result.get('results', []))}")
+        for item in result.get("results", [])[:3]:
+            print(f"  - {item.get('title')} | stars={item.get('stars')} | {item.get('url')}")
+    except Exception as exc:  # noqa: BLE001
+        failures += 1
+        print(f"\n[github api] ERROR: {type(exc).__name__}: {exc}")
+
+    try:
+        arxiv = make_arxiv_search_tool(settings)
+        result = await arxiv("retrieval augmented generation", 3)
+        print(f"\n[arxiv api] results={len(result.get('results', []))}")
+        for item in result.get("results", [])[:3]:
+            print(f"  - {item.get('title', '')[:90]}")
+            print(f"    {item.get('url')}")
+    except Exception as exc:  # noqa: BLE001
+        failures += 1
+        print(f"\n[arxiv api] ERROR: {type(exc).__name__}: {exc}")
+
+    print("\n" + "=" * 70)
+    print(f"source check: {'OK' if failures == 0 else f'{failures} check(s) failed'}")
+    print("=" * 70)
+    return 0 if failures == 0 else 1
+
+
+async def check_llm(settings) -> int:
+    """Minimal per-tier LLM connectivity check (a few tokens per tier)."""
+    from src.runtime.llm import RoutingLLM, build_llm
+
+    if settings.offline:
+        print("LLM check: offline mode (no usable LLM key).")
+        print("Put DEEPSEEK_API_KEY (or OPENAI_API_KEY) in .env, then rerun.")
+        return 2
+    print("=" * 70)
+    print("LLM tier check")
+    print(f"mode       : {settings.resolved_mode}")
+    print(f"default    : provider={settings.llm.provider} model={settings.llm.model} key={'set' if settings.llm.api_key else 'missing'}")
+    for tier in ("easy", "medium", "hard"):
+        cfg = settings.llm.tiers.get(tier)
+        if cfg:
+            print(
+                f"{tier:<10} : provider={cfg.provider or settings.llm.provider} "
+                f"model={cfg.model or settings.llm.model_for_tier(tier)} "
+                f"tool_model={cfg.tool_model or '-'} key={'set' if cfg.api_key else 'fallback'}"
+            )
+        else:
+            print(f"{tier:<10} : no tier override -> {settings.llm.model_for_tier(tier)}")
+    print("=" * 70)
+
+    # Fail fast: this is a connectivity probe, not a production call.
+    settings.llm.timeout = min(settings.llm.timeout, 20.0)
+    settings.llm.max_retries = 0
+    try:
+        llm = build_llm(settings)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[FATAL] cannot build LLM client: {type(exc).__name__}: {exc}")
+        return 2
+
+    failures = 0
+    for tier in (None, "easy", "medium", "hard"):
+        label = tier or "default"
+        model = None if tier is None else settings.llm.model_for_tier(tier, "question")
+        started = time.perf_counter()
+        try:
+            response = await llm.chat(
+                [{"role": "user", "content": "只回复 pong"}],
+                agent="check",
+                purpose="check",
+                model=model,
+                tier=tier,
+                temperature=0,
+                max_tokens=64,
+            )
+            print(
+                f"[{label:<7}] OK provider={response.provider} model={response.model} "
+                f"tier={response.tier or '-'} latency={time.perf_counter()-started:.2f}s "
+                f"content={response.content!r}"
+            )
+        except Exception as exc:  # noqa: BLE001
+            failures += 1
+            print(
+                f"[{label:<7}] ERROR {type(exc).__name__}: {str(exc)[:240]}"
+            )
+    print("=" * 70)
+    print(f"LLM check: {'OK' if failures == 0 else f'{failures} tier(s) failed'}")
+    return 0 if failures == 0 else 1
 
 
 def main() -> int:

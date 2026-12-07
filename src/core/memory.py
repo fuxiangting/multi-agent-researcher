@@ -107,8 +107,8 @@ def build_embedder(settings) -> Embedder:
         return LocalHashEmbedding(settings.memory.embedding_dim)
     return OpenAIEmbedding(
         settings,
-        api_key=settings.llm.api_key,
-        base_url=settings.llm.base_url,
+        api_key=settings.embedding.api_key or settings.llm.api_key,
+        base_url=settings.embedding.base_url or settings.llm.base_url,
         model=settings.embedding.model,
     )
 
@@ -280,7 +280,8 @@ class LLMSummarizer:
             ],
             agent="summarizer",
             purpose="summarize",
-            model=self.model,
+            model=None,
+            tier="easy",
             temperature=0.0,
             max_tokens=320,
         )

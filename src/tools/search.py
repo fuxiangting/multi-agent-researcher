@@ -57,13 +57,24 @@ class SearchCache:
         }
 
 
-async def _tavily(query: str, max_results: int, api_key: str, timeout: float) -> List[Dict[str, Any]]:
+async def _tavily(
+    query: str,
+    max_results: int,
+    api_key: str,
+    timeout: float,
+    include_domains: Optional[List[str]] = None,
+) -> List[Dict[str, Any]]:
+    payload: Dict[str, Any] = {
+        "api_key": api_key,
+        "query": query,
+        "max_results": max_results,
+        "include_answer": False,
+        "include_raw_content": False,
+    }
+    if include_domains:
+        payload["include_domains"] = include_domains
     async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.post(
-            "https://api.tavily.com/search",
-            json={"api_key": api_key, "query": query, "max_results": max_results,
-                  "include_answer": False, "include_raw_content": False},
-        )
+        resp = await client.post("https://api.tavily.com/search", json=payload)
         resp.raise_for_status()
         data = resp.json()
     return [
@@ -73,7 +84,11 @@ async def _tavily(query: str, max_results: int, api_key: str, timeout: float) ->
     ]
 
 
-async def _duckduckgo(query: str, max_results: int) -> List[Dict[str, Any]]:
+async def _duckduckgo(
+    query: str,
+    max_results: int,
+    include_domains: Optional[List[str]] = None,
+) -> List[Dict[str, Any]]:
     def run() -> List[Dict[str, Any]]:
         # The package was renamed to ``ddgs``; keep the old import as a fallback
         # for environments that still have duckduckgo-search installed.
@@ -82,7 +97,10 @@ async def _duckduckgo(query: str, max_results: int) -> List[Dict[str, Any]]:
         except ImportError:  # pragma: no cover
             from duckduckgo_search import DDGS  # type: ignore
 
-        rows = list(DDGS().text(query, max_results=max_results))
+        effective_query = query
+        if include_domains:
+            effective_query += " (" + " OR ".join(f"site:{d}" for d in include_domains) + ")"
+        rows = list(DDGS().text(effective_query, max_results=max_results))
         return [
             {"title": r.get("title", ""), "url": r.get("href", "") or r.get("url", ""),
              "snippet": r.get("body", "") or r.get("snippet", ""), "source": "duckduckgo"}
@@ -104,16 +122,24 @@ def make_search_tool(settings: Settings, cache: Optional[SearchCache] = None) ->
 
     @tool(
         name="search",
-        description="搜索网络，返回标题、URL 和摘要。离线模式下返回内置语料。",
+        description=(
+            "搜索网络，返回标题、URL 和摘要。可用 include_domains 限定站点，"
+            "例如 ['github.com'] 或 ['arxiv.org']。离线模式下返回内置语料。"
+        ),
         category="network",
         rate_limit=(20, 60),
         retries=1,
     )
-    async def search(query: str, max_results: int = 4) -> Dict[str, Any]:
+    async def search(
+        query: str,
+        max_results: int = 4,
+        include_domains: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
         max_results = max(1, min(8, int(max_results)))
         if settings.search.max_results:
             max_results = max(1, min(max_results, int(settings.search.max_results)))
-        key = f"{settings.resolved_mode}|{query}|{max_results}"
+        domains = [d.strip().lower() for d in (include_domains or []) if d and d.strip()]
+        key = f"{settings.resolved_mode}|{query}|{max_results}|{','.join(domains)}"
         cached = await cache.get(key)
         if cached is not None:
             result = dict(cached)
@@ -125,17 +151,35 @@ def make_search_tool(settings: Settings, cache: Optional[SearchCache] = None) ->
             from ..demo.fixtures import mock_search
 
             results = mock_search(query, max_results)
+            if domains:
+                filtered = []
+                for result in results:
+                    url = result.get("url", "")
+                    host = url.split("/")[2] if "//" in url else ""
+                    if any(host.endswith(domain) for domain in domains):
+                        filtered.append(result)
+                results = filtered
             used = "mock"
         elif provider == "tavily" or (provider == "auto" and settings.search.tavily_api_key):
             results = await _tavily(
-                query, max_results, settings.search.tavily_api_key, settings.search.request_timeout
+                query,
+                max_results,
+                settings.search.tavily_api_key,
+                settings.search.request_timeout,
+                include_domains=domains or None,
             )
             used = "tavily"
         else:
-            results = await _duckduckgo(query, max_results)
+            results = await _duckduckgo(query, max_results, include_domains=domains or None)
             used = "duckduckgo"
 
-        result = {"query": query, "provider": used, "cached": False, "results": results[:max_results]}
+        result = {
+            "query": query,
+            "provider": used,
+            "include_domains": domains,
+            "cached": False,
+            "results": results[:max_results],
+        }
         await cache.set(key, result)
         return result
 

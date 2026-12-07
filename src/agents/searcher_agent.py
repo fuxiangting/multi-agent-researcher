@@ -9,9 +9,11 @@ from ..core.agent import AgentConfig, BaseAgent
 from ..core.tools import tool
 from ..runtime.events import EventBus
 from ..runtime.llm import LLMClient
+from ..tools.arxiv_search import make_arxiv_search_tool
 from ..tools.browser import make_browser_tools
+from ..tools.github_search import make_github_search_tool
 from ..tools.http_api import make_http_tool
-from ..tools.search import make_search_tool
+from ..tools.search import SearchCache, make_search_tool
 from ..tools.web_reader import make_reader_tool
 
 
@@ -50,7 +52,10 @@ class SearcherAgent(BaseAgent):
         )
 
     def _register_tools(self) -> None:
-        self.add_tool(make_search_tool(self.settings))
+        cache = SearchCache(self.settings.search.cache_size, self.settings.search.cache_ttl)
+        self.add_tool(make_search_tool(self.settings, cache))
+        self.add_tool(make_github_search_tool(self.settings, cache))
+        self.add_tool(make_arxiv_search_tool(self.settings, cache))
         self.add_tool(make_reader_tool(self.settings))
         for browser_tool in make_browser_tools(self.settings):
             self.add_tool(browser_tool)

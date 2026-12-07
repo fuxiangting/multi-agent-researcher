@@ -29,6 +29,7 @@ from ..config import Settings
 from ..runtime.budget import CostBudget
 from ..runtime.events import EventBus, MetricsCollector
 from ..runtime.llm import LLMClient, MockLLM
+from ..runtime.model_router import ModelRouter
 from ..utils.logger import get_logger
 from .bus import MessageBus
 from .memory import Embedder, build_embedder
@@ -43,6 +44,9 @@ class SubQuestion:
     question: str
     worker: str = "searcher_1"
     depends_on: List[str] = field(default_factory=list)
+    difficulty: str = "medium"
+    tier: str = ""
+    model: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -50,6 +54,9 @@ class SubQuestion:
             "question": self.question,
             "worker": self.worker,
             "depends_on": self.depends_on,
+            "difficulty": self.difficulty,
+            "tier": self.tier,
+            "model": self.model,
         }
 
 
@@ -118,6 +125,7 @@ class PlannerAgent:
         if metrics is None:
             self.event_bus.subscribe(self.metrics.observe)
         self.embedder = build_embedder(settings)
+        self.model_router = ModelRouter(settings)
         self.workers: List[Any] = []
         self.writer: Any = None
         self.solo: Any = None
@@ -178,11 +186,13 @@ class PlannerAgent:
             f"主题：{topic}"
         )
         try:
+            plan_route = self.model_router.classify(topic, "plan")
             response = await self.llm.chat(
                 [{"role": "system", "content": prompt}],
                 agent="planner",
                 purpose="plan",
-                model=self.settings.llm.planner_model if not self.settings.offline else self.settings.llm.model,
+                model=plan_route.model,
+                tier=plan_route.difficulty,
                 temperature=0.1,
                 max_tokens=900,
             )
@@ -201,13 +211,21 @@ class PlannerAgent:
             if plan:
                 if max_angles:
                     plan.subquestions = plan.subquestions[:max_angles]
-                return plan
+                return self._annotate_routes(plan)
         except Exception as exc:  # noqa: BLE001
             logger.warning("planner LLM failed, using heuristic decomposition: %s", exc)
 
         plan = self._heuristic_plan(topic, worker_count)
         if max_angles:
             plan.subquestions = plan.subquestions[:max_angles]
+        return self._annotate_routes(plan)
+
+    def _annotate_routes(self, plan: Plan) -> Plan:
+        for sub in plan.subquestions:
+            route = self.model_router.classify(sub.question, "react")
+            sub.difficulty = route.difficulty
+            sub.tier = route.difficulty if route.difficulty != "disabled" else ""
+            sub.model = route.model
         return plan
 
     def _parse_plan(self, topic: str, content: str, worker_count: int) -> Optional[Plan]:
@@ -305,7 +323,12 @@ class PlannerAgent:
             "请依次完成这些子问题，然后直接写一份带引用编号的完整报告：\n"
             + "\n".join(f"- {q.question}" for q in plan.subquestions)
         )
-        run = await self.solo.run_react(task)
+        solo_route = self.model_router.classify(task, "react")
+        run = await self.solo.run_react(
+            task,
+            model=self.settings.llm.model_for_tier(solo_route.difficulty, "react"),
+            tier=solo_route.difficulty if solo_route.difficulty != "disabled" else "",
+        )
         sources = await self._canonical_sources([{"agent": "solo_agent", "sources": run.sources}])
         findings = [{"task_id": "solo", "agent": "solo_agent", "output": run.output, "confidence": run.confidence}]
         errors = self._verify_citations(run.output, sources)
@@ -327,7 +350,9 @@ class PlannerAgent:
 
         async def run_one(sub: SubQuestion, worker) -> Dict[str, Any]:
             async with sem:
-                result = await worker.run_react(sub.question)
+                result = await worker.run_react(
+                    sub.question, model=sub.model or None, tier=sub.tier or None
+                )
                 return {
                     "task_id": sub.id,
                     "question": sub.question,
@@ -337,6 +362,9 @@ class PlannerAgent:
                     "confidence": result.confidence,
                     "steps": result.steps,
                     "tokens": result.tokens,
+                    "model": result.model,
+                    "tier": result.tier,
+                    "difficulty": sub.difficulty,
                     "loop_detected": result.loop_detected,
                 }
 
@@ -358,7 +386,14 @@ class PlannerAgent:
                     response = await self.bus.send_task(
                         "planner",
                         worker.name,
-                        {"task_id": sub.id, "question": sub.question, "task": sub.question},
+                        {
+                            "task_id": sub.id,
+                            "question": sub.question,
+                            "task": sub.question,
+                            "model": sub.model,
+                            "tier": sub.tier,
+                            "difficulty": sub.difficulty,
+                        },
                         timeout=self.settings.harness.node_timeout,
                     )
                     payload = response.payload
@@ -373,6 +408,9 @@ class PlannerAgent:
                         "confidence": float(payload.get("confidence", 0.7)),
                         "steps": int(payload.get("steps", 0)),
                         "tokens": int(payload.get("tokens", 0)),
+                        "model": payload.get("model", sub.model),
+                        "tier": payload.get("tier", sub.tier),
+                        "difficulty": sub.difficulty,
                         "loop_detected": bool(payload.get("loop_detected")),
                         "elapsed": time.perf_counter() - start,
                     }

@@ -17,7 +17,7 @@ The project supports three runtime modes:
 from __future__ import annotations
 
 import os
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -31,6 +31,32 @@ def _env(name: str, default: str = "") -> str:
     return os.environ.get(name, default)
 
 
+def _load_dotenv(path: Path) -> None:
+    """Load ``KEY=value`` lines from a project-root ``.env`` if present.
+
+    Existing shell/system environment variables win, so a temporary export
+    never gets silently overridden by the file.  The file is gitignored.
+    """
+    if not path.exists():
+        return
+    try:
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip().strip('"').strip("'")
+            if key and key not in os.environ:
+                os.environ[key] = value
+    except Exception:
+        # A malformed .env must not prevent the app from starting; missing
+        # keys simply fall back to config.yaml / offline mode.
+        pass
+
+
 def _expand(value: Any) -> Any:
     if isinstance(value, str) and value.startswith("${") and value.endswith("}"):
         return _env(value[2:-1])
@@ -38,24 +64,74 @@ def _expand(value: Any) -> Any:
 
 
 @dataclass
+class TierSettings:
+    """Provider/model overrides for one difficulty tier.
+
+    A tier may point at a completely different provider (for example
+    DeepSeek for easy/medium and OpenAI for hard).  ``tool_model`` is used by
+    tool-calling agents when the reasoning model does not support function
+    calling (e.g. DeepSeek reasoner -> DeepSeek chat).
+    """
+
+    provider: str = "openai"
+    base_url: str = ""
+    api_key: str = ""
+    model: str = ""
+    tool_model: str = ""
+    temperature: float = 0.2
+    max_tokens: int = 4096
+    prompt_price: float = 0.0
+    completion_price: float = 0.0
+
+
+@dataclass
 class LLMSettings:
+    provider: str = "openai"
     base_url: str = "https://api.openai.com/v1"
     api_key: str = ""
     model: str = "gpt-4o-mini"
-    planner_model: str = "gpt-4o"
+    planner_model: str = "gpt-4o-mini"
     worker_model: str = "gpt-4o-mini"
+    # Difficulty-aware routing.  Set easy/medium/hard to models you can access.
+    easy_model: str = "gpt-4o-mini"
+    medium_model: str = "gpt-4o-mini"
+    hard_model: str = "gpt-4o-mini"
+    tool_model: str = ""
+    difficulty_routing: bool = True
+    easy_threshold: float = 0.30
+    hard_threshold: float = 0.60
     temperature: float = 0.2
     max_tokens: int = 4096
     timeout: float = 120.0
+    max_retries: int = 1
     # USD per 1M tokens, used only for the cost estimate in the dashboard.
     prompt_price: float = 0.15
     completion_price: float = 0.60
+    # tier name -> provider/model overrides (easy / medium / hard)
+    tiers: Dict[str, TierSettings] = field(default_factory=dict)
+
+    def model_for_tier(self, tier: str, kind: str = "question") -> str:
+        cfg = self.tiers.get(tier)
+        if cfg:
+            if kind == "react" and cfg.tool_model:
+                return cfg.tool_model
+            if cfg.model:
+                return cfg.model
+        if kind == "react" and self.tool_model:
+            return self.tool_model
+        return getattr(self, f"{tier}_model", self.worker_model)
+
+    def provider_for_tier(self, tier: str) -> str:
+        cfg = self.tiers.get(tier)
+        return cfg.provider if cfg and cfg.provider else self.provider
 
 
 @dataclass
 class EmbeddingSettings:
     provider: str = "auto"  # auto | openai | local
     model: str = "text-embedding-3-small"
+    base_url: str = ""
+    api_key: str = ""
     dim: int = 256
 
 
@@ -118,8 +194,9 @@ class Settings:
     def resolved_mode(self) -> str:
         if self.mode in ("real", "offline"):
             return self.mode
-        key = self.llm.api_key.strip()
-        return "real" if key and key not in ("your-api-key", "sk-xxx") else "offline"
+        keys = [self.llm.api_key] + [cfg.api_key for cfg in self.llm.tiers.values()]
+        valid = [k.strip() for k in keys if k and k.strip() not in ("your-api-key", "sk-xxx")]
+        return "real" if valid else "offline"
 
     @property
     def offline(self) -> bool:
@@ -138,16 +215,27 @@ class Settings:
         data = asdict(self)
         if data["llm"].get("api_key"):
             data["llm"]["api_key"] = "***"
+        for cfg in data["llm"].get("tiers", {}).values():
+            if cfg.get("api_key"):
+                cfg["api_key"] = "***"
+        if data["embedding"].get("api_key"):
+            data["embedding"]["api_key"] = "***"
         if data["search"].get("tavily_api_key"):
             data["search"]["tavily_api_key"] = "***"
         return data
 
 
 DEFAULT_PERMISSIONS: Dict[str, list] = {
-    "searcher": ["search", "read_page", "browser_open", "browser_extract", "note_finding", "http_request"],
+    "searcher": [
+        "search", "github_search", "arxiv_search", "read_page",
+        "browser_open", "browser_extract", "note_finding", "http_request",
+    ],
     "reader": ["read_page", "browser_open", "browser_extract", "extract_claims", "http_request"],
     "writer": ["save_report", "verify_citation", "extract_claims"],
-    "solo_agent": ["search", "read_page", "browser_open", "extract_claims"],
+    "solo_agent": [
+        "search", "github_search", "arxiv_search", "read_page",
+        "browser_open", "extract_claims",
+    ],
     "coder": ["code_exec", "write_file", "read_file", "query_sqlite", "inspect_schema"],
     "architect": ["read_file", "write_file", "query_sqlite", "inspect_schema", "extract_claims"],
     "reviewer": ["read_file", "code_exec", "query_sqlite", "verify_citation", "extract_claims"],
@@ -167,6 +255,7 @@ def load_settings(
 ) -> Settings:
     """Load ``config.yaml`` plus environment overrides."""
 
+    _load_dotenv(PROJECT_ROOT / ".env")
     settings = Settings()
     config_path = Path(path or PROJECT_ROOT / "config.yaml")
     settings.config_path = str(config_path)
@@ -182,10 +271,40 @@ def load_settings(
         settings.mode = raw.get("mode", settings.mode)
         settings.permissions = raw.get("permissions") or {}
 
+        # Parse nested per-tier provider overrides (easy / medium / hard).
+        raw_tiers = (raw.get("llm") or {}).get("tiers") or {}
+        tier_fields = {f.name for f in fields(TierSettings)}
+        parsed_tiers: Dict[str, TierSettings] = {}
+        for name, cfg in raw_tiers.items():
+            if name not in ("easy", "medium", "hard") or not isinstance(cfg, dict):
+                continue
+            data = {k: _expand(v) for k, v in cfg.items() if k in tier_fields}
+            parsed_tiers[name] = TierSettings(**data)
+        settings.llm.tiers = parsed_tiers
+        for name, cfg in parsed_tiers.items():
+            if cfg.model:
+                setattr(settings.llm, f"{name}_model", cfg.model)
+
     # Environment variables always win, so secrets never need to live in YAML.
-    settings.llm.api_key = _env("OPENAI_API_KEY", settings.llm.api_key)
-    settings.llm.base_url = _env("OPENAI_BASE_URL", settings.llm.base_url)
-    settings.llm.model = _env("OPENAI_MODEL", settings.llm.model)
+    provider = (settings.llm.provider or "openai").lower()
+    if provider == "deepseek":
+        # DEEPSEEK_API_KEY is preferred; reusing OPENAI_API_KEY is a convenience
+        # for setups where the only key in the environment is a DeepSeek key.
+        settings.llm.api_key = (
+            settings.llm.api_key
+            or _env("DEEPSEEK_API_KEY", "")
+            or _env("OPENAI_API_KEY", "")
+        )
+        settings.llm.base_url = settings.llm.base_url or _env(
+            "DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"
+        )
+        settings.llm.model = _env("DEEPSEEK_MODEL", settings.llm.model)
+    else:
+        settings.llm.api_key = _env("OPENAI_API_KEY", settings.llm.api_key)
+        settings.llm.base_url = _env("OPENAI_BASE_URL", settings.llm.base_url)
+        settings.llm.model = _env("OPENAI_MODEL", settings.llm.model)
+    settings.embedding.base_url = _env("EMBEDDING_BASE_URL", settings.embedding.base_url)
+    settings.embedding.api_key = _env("EMBEDDING_API_KEY", settings.embedding.api_key)
     settings.search.tavily_api_key = _env("TAVILY_API_KEY", settings.search.tavily_api_key)
 
     for key, value in (overrides or {}).items():

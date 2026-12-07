@@ -93,9 +93,12 @@ class WriterAgent(BaseAgent):
                 "请输出 Markdown 报告。没有来源支持的判断必须标注“证据不足”。"
                 "最后给出“参考来源”列表（标题即可）。"
             )
+        route = self.model_router.classify(prompt, "write")
         response = await self._chat(
             [{"role": "system", "content": self.system_prompt()}, {"role": "user", "content": prompt}],
             purpose="write",
             with_tools=False,
+            model=route.model,
+            tier=route.difficulty if route.difficulty != "disabled" else None,
         )
         return response.content.strip()

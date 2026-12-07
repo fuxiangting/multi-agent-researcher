@@ -8,6 +8,7 @@ the offline demo uses :class:`MockLLM`, which produces the same response shape
 
 from __future__ import annotations
 
+import copy
 import json
 import time
 import uuid
@@ -43,6 +44,8 @@ class LLMResponse:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     model: str = ""
+    provider: str = ""
+    tier: str = ""
     latency: float = 0.0
     cost_usd: float = 0.0
     raw: Any = None
@@ -68,6 +71,7 @@ class LLMClient(ABC):
         model: Optional[str] = None,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
+        tier: Optional[str] = None,
     ) -> LLMResponse: ...
 
 
@@ -82,6 +86,7 @@ class OpenAILLM(LLMClient):
             api_key=settings.api_key,
             base_url=settings.base_url,
             timeout=settings.timeout,
+            max_retries=settings.max_retries,
         )
 
     async def chat(
@@ -94,6 +99,7 @@ class OpenAILLM(LLMClient):
         model: Optional[str] = None,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
+        tier: Optional[str] = None,
     ) -> LLMResponse:
         model = model or self.settings.model
         started = time.perf_counter()
@@ -147,6 +153,8 @@ class OpenAILLM(LLMClient):
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             model=model,
+            provider=self.settings.provider,
+            tier=tier or "",
             latency=time.perf_counter() - started,
             cost_usd=cost,
             raw=response,
@@ -160,6 +168,7 @@ class MockContext:
     messages: List[Dict[str, Any]]
     tools: List[Dict[str, Any]]
     model: str
+    tier: str = ""
 
     @property
     def last_user(self) -> str:
@@ -197,6 +206,7 @@ class MockLLM(LLMClient):
         model: Optional[str] = None,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
+        tier: Optional[str] = None,
     ) -> LLMResponse:
         started = time.perf_counter()
         ctx = MockContext(
@@ -205,8 +215,9 @@ class MockLLM(LLMClient):
             messages=messages,
             tools=tools or [],
             model=model or self.settings.model,
+            tier=tier or "",
         )
-        self.calls.append({"agent": agent, "purpose": purpose})
+        self.calls.append({"agent": agent, "purpose": purpose, "model": ctx.model, "tier": ctx.tier})
         handler = self.handlers.get(agent) or self._default
         if handler is None:
             response = LLMResponse(content="[mock] no handler registered", model=ctx.model)
@@ -221,6 +232,8 @@ class MockLLM(LLMClient):
         response.prompt_tokens = prompt_tokens
         response.completion_tokens = completion_tokens
         response.model = ctx.model
+        response.provider = "mock"
+        response.tier = ctx.tier
         response.latency = time.perf_counter() - started
         response.cost_usd = (
             prompt_tokens / 1_000_000 * self.settings.prompt_price
@@ -229,10 +242,99 @@ class MockLLM(LLMClient):
         return response
 
 
+class RoutingLLM(LLMClient):
+    """Dispatch each call to the provider configured for its difficulty tier.
+
+    The default client handles untiered calls.  Tier clients may use completely
+    different ``base_url`` / ``api_key`` / ``model`` values (for example
+    DeepSeek for easy/medium and OpenAI for hard).
+    """
+
+    def __init__(self, default: LLMClient, clients: Dict[str, LLMClient], settings: LLMSettings):
+        self.default = default
+        self.clients = clients
+        self.settings = settings
+
+    async def chat(
+        self,
+        messages: List[Dict[str, Any]],
+        tools: Optional[List[Dict[str, Any]]] = None,
+        *,
+        agent: str = "",
+        purpose: str = "",
+        model: Optional[str] = None,
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+        tier: Optional[str] = None,
+    ) -> LLMResponse:
+        client = self.clients.get(tier or "", self.default)
+        if model is None:
+            model = self.settings.model_for_tier(
+                tier or "medium", "react" if tools else "question"
+            )
+        response = await client.chat(
+            messages,
+            tools=tools,
+            agent=agent,
+            purpose=purpose,
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            tier=tier,
+        )
+        if not response.tier:
+            response.tier = tier or ""
+        return response
+
+
+def _tier_settings(base: LLMSettings, cfg) -> LLMSettings:
+    clone = copy.copy(base)
+    clone.provider = cfg.provider or base.provider
+    clone.base_url = cfg.base_url or base.base_url
+    clone.api_key = cfg.api_key or base.api_key
+    clone.model = cfg.model or base.model
+    clone.temperature = cfg.temperature
+    clone.max_tokens = cfg.max_tokens
+    clone.prompt_price = cfg.prompt_price or base.prompt_price
+    clone.completion_price = cfg.completion_price or base.completion_price
+    clone.tiers = {}
+    return clone
+
+
 def build_llm(settings: Settings) -> LLMClient:
     if settings.offline:
         return MockLLM(settings.llm)
-    return OpenAILLM(settings.llm)
+    tier_clients: Dict[str, LLMClient] = {}
+    for tier, cfg in settings.llm.tiers.items():
+        if not (cfg.base_url or cfg.api_key or cfg.model or cfg.tool_model):
+            continue
+        if not (cfg.api_key.strip() or settings.llm.api_key.strip()):
+            # No usable key for this tier; let it fall back to the default
+            # client instead of constructing an unauthenticated client.
+            continue
+        tier_clients[tier] = OpenAILLM(_tier_settings(settings.llm, cfg))
+
+    default_cfg = settings.llm
+    if not settings.llm.api_key.strip():
+        # A DeepSeek-only setup may leave the top-level OpenAI key empty.
+        # Use the first configured tier as the default provider rather than
+        # constructing a client with an empty key.
+        fallback = (
+            settings.llm.tiers.get("medium")
+            or settings.llm.tiers.get("easy")
+            or settings.llm.tiers.get("hard")
+        )
+        if fallback:
+            default_cfg = _tier_settings(settings.llm, fallback)
+    if not default_cfg.api_key.strip() and not tier_clients:
+        raise RuntimeError(
+            "No LLM API key configured. Put OPENAI_API_KEY / DEEPSEEK_API_KEY "
+            "in .env or configure llm.tiers."
+        )
+    default = OpenAILLM(default_cfg)
+    if tier_clients:
+        return RoutingLLM(default, tier_clients, settings.llm)
+    return default
 
 
 def mock_final(content: str) -> LLMResponse:

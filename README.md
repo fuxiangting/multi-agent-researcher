@@ -66,6 +66,10 @@ conda activate ma-researcher
 # 2. 一键离线演示（无需任何 API Key）
 python run_demo.py
 
+# 2b. 真实模式：把 Key 贴到项目根目录的 .env（该文件已被 gitignore）
+#     cp .env.example .env
+#     然后填写 OPENAI_API_KEY / TAVILY_API_KEY
+
 # 3. 只跑某个场景
 python run_demo.py --scenario research
 python run_demo.py --scenario a2a
@@ -90,11 +94,12 @@ pip install -r requirements-dev.txt
 
 ---
 
-## 4. 九个演示场景分别证明什么
+## 4. 十个演示场景分别证明什么
 
 | 场景 | 证明的技术点 | 通过判据（代码里可查） |
 |---|---|---|
 | `research` | Planner → 并行 Worker → Writer；A2A/MQ；引用校验；五件套评测 | 报告成功、来源 ≥2、工具调用 ≥4、无无效引用 |
+| `routing` | 按问题难度选择 easy/medium/hard 模型（可接不同 Provider） | 三个难度都能命中，hard/planning 命中强模型 |
 | `a2a` | 严格 JSON schema、`message_id` 幂等、心跳/失联 | 重复消息只执行 1 次、缺字段被拒、dead agent 被识别、心跳 >0 |
 | `memory` | 短期原文 / 语义摘要 / FAISS 长期召回 | 发生压缩、long-term >0、近期消息逐字保留、召回有命中、上下文不超预算 |
 | `loop` | 最大步数 / 重复模式 / token 预算三层闸 | 检测到 loop、步数受限、预算耗尽后强制收敛 |
@@ -107,8 +112,9 @@ pip install -r requirements-dev.txt
 一次完整演示的典型输出（离线、确定性）：
 
 ```text
-SUMMARY: 9/9 scenarios passed
+SUMMARY: 10/10 scenarios passed
   [PASS] 多 Agent 调研（Planner → 并行 Worker → Writer）
+  [PASS] 模型路由：按问题难度选择 easy/medium/hard 模型
   [PASS] A2A 协议：消息幂等 / 严格 schema / 心跳失联
   [PASS] 多级记忆：短期原文 / 语义摘要 / FAISS 长期召回
   [PASS] ReAct 三层闸：最大步数 / 重复模式 / token 预算
@@ -240,7 +246,39 @@ for step in range(max_steps):
 - 失败时把错误作为 observation 回填给模型，让 ReAct 换策略；
 - 危险工具（`code_exec` / 写文件 / SQL）必须显式授权，`*` 不会放行。
 
-### 6.4 Workflow / Loop Graph
+检索侧现在有三类真实来源：
+
+- `search`：Tavily / DuckDuckGo，支持 `include_domains`（如 `["github.com"]`）；
+- `github_search`：GitHub Search API，返回仓库、star、语言、更新时间；
+- `arxiv_search`：arXiv Atom API，返回论文标题、作者、摘要、arXiv 链接。
+
+### 6.4 按难度路由模型（可跨 Provider）
+
+`ModelRouter` 是确定性分类器：按长度、复杂信号（设计/架构/权衡/证明/编排/幂等/一致性…）、简单信号、问句数量、技术信号打分，映射到 easy/medium/hard。
+
+每个 tier 可以配置**完全不同的 API**：
+
+```yaml
+llm:
+  provider: deepseek
+  tiers:
+    easy:
+      provider: deepseek
+      base_url: https://api.deepseek.com/v1
+      api_key: "${DEEPSEEK_API_KEY}"
+      model: deepseek-flash
+    medium:
+      provider: deepseek
+      model: deepseek-flash
+    hard:
+      provider: deepseek
+      model: deepseek-v4-pro
+      tool_model: deepseek-v4-pro   # 显式指定工具型模型；不同 Provider 可按需拆分
+```
+
+`RoutingLLM` 按 tier 选择对应的 `base_url/api_key/model` 客户端；Planner/Writer 走 plan/write 模型，Searcher 等工具型 Agent 走 `tool_model`。也可以 easy 用 DeepSeek、hard 用 OpenAI，互不影响。
+
+### 6.5 Workflow / Loop Graph
 
 自研 `WorkflowGraph` 与 LangGraph 的核心概念一一对应：
 
@@ -254,7 +292,7 @@ for step in range(max_steps):
 
 软件链：`architect → coder → review → (issues ? coder : tuner) → tuner → END`。审查不通过会回到 coder，最多 `max_loop_iterations` 轮，超过则降级到 tuner 并保留失败原因。
 
-### 6.5 自进化
+### 6.6 自进化
 
 ```text
 run suite → evaluate (5 metrics)
@@ -267,7 +305,7 @@ run suite → evaluate (5 metrics)
 
 Playbook 是**策略**而不是代码：worker 数、规划角度数、ReAct 步数、重复阈值、检索条数、是否强制引用、经验教训。所有变更都有 changelog、parent version 和 A/B 证据，不做“模型自己改自己代码”。
 
-### 6.6 稳定性治理
+### 6.7 稳定性治理
 
 | 风险 | 兜底 |
 |---|---|
@@ -282,15 +320,24 @@ Playbook 是**策略**而不是代码：worker 数、规划角度数、ReAct 步
 
 ---
 
-## 7. 真实模式
+## 7. 真实模式（默认 DeepSeek）
+
+把 Key 贴到项目根目录的 `.env`（已被 `.gitignore` 忽略）：
+
+```dotenv
+DEEPSEEK_API_KEY=sk-你的DeepSeekKey
+TAVILY_API_KEY=tvly-你的TavilyKey
+```
 
 ```bash
-# 方式一：环境变量
-export OPENAI_API_KEY=sk-...
-export TAVILY_API_KEY=tvly-...        # 可选；为空时用 DuckDuckGo
-python -m src.main "RAG 技术最新进展" --architecture mq --workers 3
+# 1. 检查检索源（不调用 LLM）
+python -m src.main --check-sources
 
-# 方式二：config.yaml 里填 llm.api_key / search.tavily_api_key
+# 2. 检查各难度层级的 LLM（会发极小请求）
+python -m src.main --check-llm
+
+# 3. 真实调研
+python -m src.main "RAG 技术最新进展" --architecture mq --workers 3
 
 # 软件协作链
 python -m src.main --software "实现告警分析函数，统计 CPU 超阈值次数并按设备聚合"
@@ -307,12 +354,20 @@ python -m src.main "RAG 技术最新进展" --playbook output/.../playbook.json
 
 真实模式下的组件：
 
-- LLM：OpenAI 兼容 `AsyncOpenAI`，支持 `base_url`；
-- 搜索：Tavily HTTP API 或 DuckDuckGo（`ddgs`）。部分网络会屏蔽 DuckDuckGo，此时请设置 `TAVILY_API_KEY` 并保持 `search.provider=tavily`；
-- Embedding：OpenAI `text-embedding-3-small`，可切本地 hash embedding；
-- 浏览器：Playwright（需 `playwright install chromium`）；
+- LLM：默认 DeepSeek（OpenAI 兼容 `AsyncOpenAI` + `base_url`），`config.yaml` 可切回 OpenAI；
+- 分层模型：easy/medium = `deepseek-flash`，hard = `deepseek-v4-pro`，工具型 Agent 由 `tool_model` 显式指定；
+- 搜索：Tavily HTTP API、GitHub Search API、arXiv Atom API；DuckDuckGo（`ddgs`）在部分网络会被屏蔽；
+- Embedding：默认 `local`（DeepSeek 不提供 embedding），需要更好语义召回时配置 OpenAI 兼容 embedding 端点；
+- 浏览器：Playwright（已安装 Chromium）；
 - 数据库：SQLite 演示业务库，只读连接 + authorizer；
 - 外部 API：host allowlist + GET/POST。
+
+> 当前机器实测：
+> - 现有 Key 实际是有效的 **DeepSeek** Key（`/v1/models` 返回 200），可用模型为 `deepseek-flash` 与 `deepseek-v4-pro`，两者都支持 function calling。
+> - `--check-llm` 四个层级全部通过：default/easy/medium = `deepseek-flash`，hard = `deepseek-v4-pro`。
+> - 真实 Searcher 用 `deepseek-flash` + `github_search` + `arxiv_search` + `browser_open` 跑通，5 步约 14k tokens，输出 6 条带 URL 的结论。
+> - Tavily、GitHub、arXiv 均可用；OpenAI 端点在该网络下连接超时，原有 `OPENAI_API_KEY` 直接打 OpenAI 会 401，因此默认走 DeepSeek。
+> - Tavily 需要把 Key 填到 `.env` 的 `TAVILY_API_KEY`；不填时 `search` 会退回 DuckDuckGo，而该网络下 DDG 会超时。
 
 ---
 
@@ -320,7 +375,7 @@ python -m src.main "RAG 技术最新进展" --playbook output/.../playbook.json
 
 ```text
 multi-agent-researcher/
-├── run_demo.py                 # 一键演示（9 个场景）
+├── run_demo.py                 # 一键演示（10 个场景）
 ├── src/
 │   ├── main.py                 # 真实模式 CLI
 │   ├── config.py               # 配置 / 模式 / 权限矩阵
@@ -333,18 +388,19 @@ multi-agent-researcher/
 │   │   ├── tools.py            # 工具注册 / schema / 权限 / 限流 / 审计
 │   │   └── evolution.py        # 自进化 Playbook
 │   ├── agents/                 # Planner 之外的 8 个 Agent
-│   ├── tools/                  # search / read / browser / code / db / api
+│   ├── tools/                  # search / github / arxiv / read / browser / code / db / api
 │   ├── runtime/
 │   │   ├── harness.py          # 组合根 / 运行生命周期
 │   │   ├── graph.py            # Workflow / Loop Graph
 │   │   ├── checkpoint.py       # SQLite + JSON checkpoint
 │   │   ├── langgraph_backend.py# 可选 LangGraph 后端
-│   │   ├── llm.py              # OpenAI / Mock LLM
+│   │   ├── model_router.py     # 难度分类 + 分层模型选择
+│   │   ├── llm.py              # DeepSeek/OpenAI/Mock + RoutingLLM
 │   │   ├── events.py           # 事件总线 / trace / metrics
 │   │   └── monitor.py          # 健康快照
 │   ├── evaluation/             # 五件套评测 / heuristic+LLM judge
 │   └── demo/                   # fixtures / mocks / scenarios
-├── tests/                      # 26 个确定性测试
+├── tests/                      # 39 个确定性测试
 ├── docs/
 │   ├── architecture.md         # 架构设计
 │   └── interview.md            # 面试讲解与追问
@@ -374,16 +430,21 @@ pytest
 - ReAct 循环检测与 token 预算；
 - WorkflowGraph 环上限与 checkpoint resume；
 - 自进化诊断/提案/决策；
+- 难度路由（easy/medium/hard、tier tool_model、RoutingLLM 分发）；
+- GitHub/arXiv 解析与离线域名过滤；
 - 离线研究链路与软件协作链端到端。
 
-当前结果：`26 passed`。
+当前结果：`39 passed`。
 
 ---
 
 ## 10. 诚实边界
 
 - **离线模式是演示/测试夹具**，不是真实模型能力；所有真实路径都保留，但需要 API Key 和网络。
-- 当前环境的 DuckDuckGo 直连会超时（网络策略导致），所以真实搜索建议使用 Tavily Key；Playwright 浏览器自动化已在本机实测通过（`https://example.com`）。
+- **OpenAI 端点在本机不可用**：原有 `OPENAI_API_KEY` 返回 401，且 `api.openai.com` 连接超时；DeepSeek 端点可达，所以默认切到 DeepSeek。换网络或换 Key 后可在 `config.yaml` 切回 `provider: openai`。
+- 本账号可用的 DeepSeek 模型是 `deepseek-flash` 与 `deepseek-v4-pro`（实测两者都支持 function calling）；`tool_model` 仍保留为显式控制项，便于换 Provider 时隔离“工具兼容性”。
+- **DeepSeek 不提供 embedding**，默认 `embedding.provider: local`；需要更好语义召回时配置 OpenAI 兼容 embedding 端点。
+- 当前环境的 DuckDuckGo 直连会超时（网络策略导致），所以真实搜索建议使用 Tavily Key；GitHub/arXiv API 与 Playwright 浏览器自动化已在本机实测通过。
 - **SQLite 演示库**是业务系统的替身，用于证明只读权限与参数化查询边界，不代表企业数据规模。
 - **自进化只改策略，不改代码**；A/B 使用小型 fixture 套件，生产上需要更大评测集和在线反馈。
 - **LangGraph 后端使用 MemorySaver**（进程内）做对照；持久化恢复由自研 `WorkflowGraph + SQLite Checkpointer` 负责。

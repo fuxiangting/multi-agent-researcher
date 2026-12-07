@@ -15,7 +15,7 @@
 5. 用 **WorkflowGraph / Loop Graph** 表达复杂任务编排与审查回环；
 6. 用 **checkpoint + resume** 做状态持久化与崩溃恢复；
 7. 用 **评测 → 诊断 → 提案 → A/B → 晋级/回滚** 做自进化；
-8. 同一套代码支持 **离线演示** 与 **真实 OpenAI/Tavily/Playwright**。
+8. 同一套代码支持 **离线演示** 与 **真实 DeepSeek/OpenAI、Tavily/GitHub/arXiv、Playwright**。
 
 ### 非目标
 
@@ -30,7 +30,7 @@
 
 | 模式 | LLM | 搜索 | Embedding | 用途 |
 |---|---|---|---|---|
-| `real` | `AsyncOpenAI` | Tavily / DuckDuckGo | OpenAI embedding | 真实调研 |
+| `real` | DeepSeek / OpenAI（OpenAI 兼容 `AsyncOpenAI`） | Tavily / GitHub / arXiv / DuckDuckGo | OpenAI embedding 或 local | 真实调研 |
 | `offline` | `MockLLM`（确定性） | fixture 语料 | `LocalHashEmbedding` | 演示 / 测试 |
 | `auto` | 有 Key → real，否则 offline | 同上 | 同上 | 默认 |
 
@@ -62,7 +62,7 @@
 │ Capabilities                                                 │
 │  LayeredMemory（short/semantic/FAISS）                       │
 │  ToolRegistry（schema/permission/rate limit/audit）          │
-│  Search/Read/Browser/HTTP/SQLite/CodeExec                    │
+│  Search/GitHub/arXiv/Read/Browser/HTTP/SQLite/CodeExec       │
 ├──────────────────────────────────────────────────────────────┤
 │ Providers                                                    │
 │  OpenAI / MockLLM · OpenAI embedding / local hash · SQLite   │
@@ -192,6 +192,8 @@ long_term:  FAISS IndexFlatIP     # 旧原文向量 + records[id]
 - `AuditLog`：JSONL 记录 agent/tool/args/ok/denied/invalid/error/latency；
 - 失败结果转成 observation 回填模型。
 
+检索工具通过统一的 `SearchCache` 复用缓存：`search`（Tavily/DDG，支持 `include_domains`）、`github_search`（GitHub Search API）、`arxiv_search`（arXiv Atom API）。GitHub 未登录时约 10 次/分钟，设置 `GITHUB_TOKEN` 可提高限额。
+
 ### 4.8 WorkflowGraph
 
 `src/runtime/graph.py`：
@@ -230,6 +232,18 @@ long_term:  FAISS IndexFlatIP     # 旧原文向量 + records[id]
   3. 工具有效率（失败/拒绝/非法调用占比）；
   4. 效率（tokens / cost / wall time / LLM calls / tool calls）；
   5. 稳定性（loop / max_steps / retry / denied / invalid / budget / dead / citation error）。
+
+### 4.11 难度路由与多 Provider（DeepSeek / OpenAI）
+
+`src/runtime/model_router.py` + `src/runtime/llm.py`：
+
+- `ModelRouter` 用确定性特征给任务打分：长度、复杂词（设计/架构/权衡/证明/编排/幂等/一致性/崩溃恢复…）、简单词（是什么/定义/列出…）、问句数量、技术信号；映射到 easy / medium / hard。
+- `LLMSettings.tiers` 为每个 tier 配置独立的 `provider / base_url / api_key / model / tool_model`。
+- `RoutingLLM` 按 `tier` 选择底层 `OpenAILLM` 客户端，因此 easy 可以接 DeepSeek、hard 可以接 OpenAI，互不影响。
+- 工具型 Agent（Searcher/Reader/…）走 `tool_model`。不同 Provider/model 对 function calling 的支持不同，用 `tool_model` 显式指定可避免“推理模型不支持工具”拖垮链路。当前账号实测 `deepseek-flash` 与 `deepseek-v4-pro` 都支持 function calling。
+- Planner/Writer 走 plan/write 模型（无工具），可以使用 reasoner。
+- 默认 `embedding.provider: local`，因为 DeepSeek 不提供 embedding；需要更好语义召回时配置 OpenAI 兼容 embedding 端点。
+- `python -m src.main --check-llm` 会对 default/easy/medium/hard 各发一个极小请求，验证每个 Provider 是否可用。
 
 ---
 
