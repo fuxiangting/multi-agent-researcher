@@ -1,16 +1,6 @@
-"""
-Tools模块
-提供各种工具供Agent调用
-"""
+"""Concrete tools used by the agents.
 
-from .search_tool import SearchTool
-from .web_reader_tool import WebReaderTool
-from .code_exec_tool import CodeExecTool
-from .file_io_tool import FileIOTool
-
-__all__ = [
-    "SearchTool",
-    "WebReaderTool",
-    "CodeExecTool",
-    "FileIOTool",
-]
+Each tool is a plain async/sync function decorated with ``@tool``; agents bind
+the ones they are permitted to use.  The registry (not the agent) enforces
+schema, permission, rate limits and auditing.
+"""

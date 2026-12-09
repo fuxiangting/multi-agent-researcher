@@ -1,32 +1,120 @@
-# LLM Configuration
+# =============================================================================
+# Runtime mode
+#   auto    -> real when a provider API key is present, otherwise offline
+#   real    -> OpenAI-compatible LLM + live search (Tavily/GitHub/arXiv)
+#   offline -> deterministic MockLLM + fixture corpus (demo/tests only)
+# =============================================================================
+mode: auto
+
 llm:
-  base_url: "https://api.openai.com/v1"
-  api_key: "your-api-key"
-  model: "gpt-4"
+  # Working default: DeepSeek.  SiliconFlow profile (with the same chosen
+  # models) is available as config.siliconflow.yaml once its balance is topped
+  # up; the current SiliconFlow key returns 402 balance-insufficient.
+  provider: "deepseek"
+  base_url: "https://api.deepseek.com/v1"
+  api_key: "${DEEPSEEK_API_KEY}"
+  model: "deepseek-flash"
+  planner_model: "deepseek-v4-pro"
+  worker_model: "deepseek-flash"
+  # Difficulty-aware routing: easy/medium flash, hard/advanced research pro.
+  easy_model: "deepseek-flash"
+  medium_model: "deepseek-flash"
+  hard_model: "deepseek-v4-pro"
+  # Optional global model for tool-calling agents (falls back to worker_model)
+  tool_model: ""
+  difficulty_routing: true
+  easy_threshold: 0.30
+  hard_threshold: 0.60
+  temperature: 0.2
   max_tokens: 4096
-  temperature: 0.7
   timeout: 120
+  max_retries: 1
+  # USD per 1M tokens, used only for the cost estimate
+  prompt_price: 0.15
+  completion_price: 0.60
 
-# Agent Configuration
-agent:
-  max_steps: 10
-  retry_times: 3
-  max_context_tokens: 8000
+  # ---------------------------------------------------------------------------
+  # Per-difficulty providers.  Default is DeepSeek for every tier.
+  # easy/medium -> deepseek-flash; hard/advanced research -> deepseek-v4-pro.
+  # If a cross-provider tier has no key it is inactive and falls back to the
+  # default provider's hard_model, so a missing key never causes a 401.
+  # ---------------------------------------------------------------------------
+  tiers:
+    easy:
+      provider: "deepseek"
+      base_url: "https://api.deepseek.com/v1"
+      api_key: "${DEEPSEEK_API_KEY}"
+      model: "deepseek-flash"
+    medium:
+      provider: "deepseek"
+      base_url: "https://api.deepseek.com/v1"
+      api_key: "${DEEPSEEK_API_KEY}"
+      model: "deepseek-flash"
+    hard:
+      provider: "deepseek"
+      base_url: "https://api.deepseek.com/v1"
+      api_key: "${DEEPSEEK_API_KEY}"
+      model: "deepseek-v4-pro"
+      tool_model: "deepseek-v4-pro"
 
-# Search Configuration
+embedding:
+  # Zero-key local default.  Free/better alternatives:
+  #   - Jina: EMBEDDING_API_KEY + https://api.jina.ai/v1 + jina-embeddings-v3
+  #   - SiliconFlow BGE-M3: SILICONFLOW_API_KEY + https://api.siliconflow.cn/v1
+  #     (needs SiliconFlow balance for this account)
+  #   - Zhipu embedding-3: ZHIPU_API_KEY + https://open.bigmodel.cn/api/paas/v4
+  provider: local          # auto | openai | local
+  model: "text-embedding-3-small"
+  base_url: ""
+  api_key: ""
+  dim: 256                 # local hash embedding dimension
+  send_dimensions: false
+
 search:
-  engine: "duckduckgo"  # Options: duckduckgo, tavily
-  max_results: 10
-  # Tavily API (if using tavily engine)
-  tavily_api_key: ""
+  provider: auto          # auto | tavily | duckduckgo | mock
+  max_results: 5
+  tavily_api_key: "${TAVILY_API_KEY}"
+  cache_size: 256
+  cache_ttl: 900
+  request_timeout: 25
+  retries: 2
 
-# Output Configuration
-output:
-  dir: "./output"
-  format: "markdown"
+memory:
+  # short-term is kept verbatim; the middle is summarized; the old part goes
+  # to the FAISS long-term store.
+  short_term_tokens: 2600
+  semantic_tokens: 900
+  context_tokens: 5200
+  long_term_top_k: 3
+  compact_ratio: 0.72
+  embedding_dim: 256
 
-# Logging Configuration
-logging:
-  level: "INFO"
-  format: "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-  file: "./output/app.log"
+harness:
+  max_react_steps: 8
+  repeat_limit: 2
+  token_budget_per_task: 60000
+  cost_budget_usd: 0.50
+  heartbeat_interval: 0.35
+  heartbeat_timeout: 1.2
+  max_retries: 2
+  node_timeout: 120
+  max_loop_iterations: 4
+  output_dir: "./output"
+  checkpoint_dir: "./output/checkpoints"
+  trace_dir: "./output/traces"
+  audit_file: "./output/audit.jsonl"
+  max_workers: 4
+  require_citation: true
+  quality_threshold: 0.72
+
+# Tool permission matrix.  A dangerous tool (code_exec, DB write, file write)
+# must be granted explicitly; "*" never grants a dangerous tool.
+permissions:
+  searcher: ["search", "github_search", "arxiv_search", "read_page", "browser_open", "browser_extract", "note_finding", "http_request"]
+  reader: ["read_page", "browser_open", "browser_extract", "extract_claims", "http_request"]
+  writer: ["save_report", "verify_citation", "extract_claims"]
+  solo_agent: ["search", "github_search", "arxiv_search", "read_page", "browser_open", "extract_claims"]
+  coder: ["code_exec", "write_file", "read_file", "query_sqlite", "inspect_schema"]
+  architect: ["read_file", "write_file", "query_sqlite", "inspect_schema", "extract_claims"]
+  reviewer: ["read_file", "code_exec", "query_sqlite", "verify_citation", "extract_claims"]
+  tuner: ["code_exec", "read_file", "write_file", "query_sqlite", "inspect_schema"]

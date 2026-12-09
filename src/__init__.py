@@ -1,7 +1,7 @@
-"""
-Multi-Agent Research System
-从零搭建的Multi-Agent技术调研系统
+"""Self-Evolving Multi-Agent Research Harness.
+
+A from-scratch agent harness that covers planning, ReAct, workflow/loop graphs,
+A2A messaging, layered memory, tool governance, evaluation and self-evolution.
 """
 
-__version__ = "0.1.0"
-__author__ = "Multi-Agent Research Team"
+__version__ = "2.0.0"
